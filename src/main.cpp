@@ -1,3 +1,5 @@
+#include <vector>
+#include <iostream>
 #include <glad/gl.h>
 #include <GLFW/glfw3.h>
 #include <glm/glm.hpp>
@@ -6,6 +8,51 @@
 void onFramebufferResize(GLFWwindow* window, int width, int height) {
     glViewport(0, 0, width, height);
 }
+
+const char* vertexSrc = R"(
+#version 330 core
+layout (location = 0) in vec3 aPos;
+void main() {
+    gl_Position = vec4(aPos, 1.0);
+}
+)";
+
+const char* fragmentSrc = R"(
+#version 330 core
+out vec4 FragColor;
+void main() {
+    FragColor = vec4(1.0, 0.5, 0.2, 1.0);
+}
+)";
+
+GLuint compileShader(GLenum type, const char* source) {
+    // 1. créer l'objet shader        -> glCreateShader(type)
+    GLuint shader = glCreateShader(type);
+
+    // 2. lui donner le texte         -> glShaderSource(shader, 1, &source, nullptr)
+    glShaderSource(shader, 1, &source, nullptr);
+    // 3. compiler                    -> glCompileShader(shader)
+    glCompileShader(shader);
+    // 4. demander si ça a marché     -> glGetShaderiv(shader, GL_COMPILE_STATUS, &ok)
+    GLint ok = 0;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    // 5. si échec : récupérer le message -> glGetShaderInfoLog(shader, taille, nullptr, buffer)
+    if (ok == GL_FALSE) {
+        GLint maxLength = 0;
+        glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &maxLength);
+
+        std::vector<GLchar> errorLog(maxLength);
+        glGetShaderInfoLog(shader, maxLength, nullptr, errorLog.data());
+        glDeleteShader(shader); // Don't leak the shader.
+
+        std::cerr << "Shader compilation error:\n" << errorLog.data() << std::endl;
+        return 0;
+    }
+    //    l'afficher sur stderr, supprimer le shader (glDeleteShader), renvoyer 0
+    // 6. sinon renvoyer le shader
+    return shader;
+}
+
 
 int main() {
 
@@ -31,8 +78,13 @@ int main() {
 
     if (!gladLoadGL(glfwGetProcAddress)) {
         std::fprintf(stderr, "Failed to init glad\n");
-        return 1;
+        glfwDestroyWindow(window);
+        glfwTerminate();
+        return 1;      
     }
+
+    std::printf("OpenGL Version: %s\n", (const char*)glGetString(GL_VERSION));
+    std::printf("OpenGL Renderer: %s\n", (const char*)glGetString(GL_RENDERER));
 
     glfwSetFramebufferSizeCallback(window, onFramebufferResize);
 
@@ -40,16 +92,83 @@ int main() {
     glfwGetFramebufferSize(window, &fbWidth, &fbHeight);
     glViewport(0, 0, fbWidth, fbHeight);
 
+    GLuint vertexShader = compileShader(GL_VERTEX_SHADER, vertexSrc);
+    GLuint fragmentShader = compileShader(GL_FRAGMENT_SHADER, fragmentSrc);
+
+    if (vertexShader == 0 || fragmentShader == 0) {
+        glDeleteShader(vertexShader);
+        glDeleteShader(fragmentShader);
+        glfwDestroyWindow(window);
+        glfwTerminate();
+        return 1;
+    }
+
+    GLuint shaderProgram = glCreateProgram();
+    glAttachShader(shaderProgram, vertexShader);
+    glAttachShader(shaderProgram, fragmentShader);
+    glLinkProgram(shaderProgram);
+
+    GLint linked = 0;
+    glGetProgramiv(shaderProgram, GL_LINK_STATUS, &linked);
+    if (linked == GL_FALSE) {
+        GLint maxLength = 0;
+        glGetProgramiv(shaderProgram, GL_INFO_LOG_LENGTH, &maxLength);
+
+        std::vector<GLchar> errorLog(maxLength);
+        glGetProgramInfoLog(shaderProgram, maxLength, nullptr, errorLog.data());
+        glDeleteProgram(shaderProgram);
+        glDeleteShader(vertexShader);
+        glDeleteShader(fragmentShader);
+
+        std::cerr << "Shader program linking error:\n" << errorLog.data() << std::endl;
+        glfwDestroyWindow(window);
+        glfwTerminate();
+        return 1;
+    }
+
+    glDeleteShader(vertexShader);
+    glDeleteShader(fragmentShader);
+
+
+    float vertices[] = {
+        -0.5f, -0.5f, 0.0f, // Bottom-left
+         0.5f, -0.5f, 0.0f, // Bottom-right
+         0.5f,  0.5f, 0.0f  // Top-center
+    };
+
+    GLuint vao;
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    
+    GLuint vbo;
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(0);
+    
     while (!glfwWindowShouldClose(window))
     {
         glfwPollEvents();
+
+        if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
+            glfwSetWindowShouldClose(window, GLFW_TRUE);
+        }
+
         glClearColor(0.12f, 0.13f, 0.16f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
-        glfwSwapBuffers(window);
 
-        if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
-            glfwSetWindowShouldClose(window,GLFW_TRUE);
+        glUseProgram(shaderProgram);
+        glBindVertexArray(vao);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+
+        glfwSwapBuffers(window);
     }
+
+    glDeleteBuffers(1, &vbo);
+    glDeleteVertexArrays(1, &vao);
+
+    glDeleteProgram(shaderProgram);
 
     glfwDestroyWindow(window);
     glfwTerminate();
