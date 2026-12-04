@@ -13,8 +13,9 @@ void onFramebufferResize(GLFWwindow* window, int width, int height) {
 const char* vertexSrc = R"(
 #version 330 core
 layout (location = 0) in vec3 aPos;
+uniform mat2 uRotation;
 void main() {
-    gl_Position = vec4(aPos, 1.0);
+    gl_Position = vec4(uRotation * aPos.xy, aPos.z, 1.0);
 }
 )";
 
@@ -150,6 +151,7 @@ int main() {
     glEnableVertexAttribArray(0);
 
     GLint colorLoc = glGetUniformLocation(shaderProgram, "uColor");
+    GLint rotationLoc = glGetUniformLocation(shaderProgram, "uRotation");
     
     while (!glfwWindowShouldClose(window))
     {
@@ -163,7 +165,12 @@ int main() {
         glClear(GL_COLOR_BUFFER_BIT);
 
         glUseProgram(shaderProgram);
-        glUniform4f (colorLoc, std::sin((float)glfwGetTime())* 0.5f + 0.5f, 0.5f, 0.2f, 1.0f);
+        float time = static_cast<float>(glfwGetTime());
+        float cosine = std::cos(time);
+        float sine = std::sin(time);
+        glm::mat2 rotation(cosine, sine, -sine, cosine);
+        glUniformMatrix2fv(rotationLoc, 1, GL_FALSE, &rotation[0][0]);
+        glUniform4f (colorLoc, std::sin(time)* 0.5f + 0.5f, 0.5f, 0.2f, 1.0f);
         glBindVertexArray(vao);
         glDrawArrays(GL_TRIANGLES, 0, 3);
 
