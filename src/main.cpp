@@ -3,6 +3,7 @@
 #include <glad/gl.h>
 #include <GLFW/glfw3.h>
 #include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 #include <cstdio>
 #include <cmath>
 
@@ -13,18 +14,22 @@ void onFramebufferResize(GLFWwindow* window, int width, int height) {
 const char* vertexSrc = R"(
 #version 330 core
 layout (location = 0) in vec3 aPos;
-uniform mat2 uRotation;
+layout (location = 1) in vec3 aColor;
+uniform mat4 uMVP;
+out vec3 faceColor;
 void main() {
-    gl_Position = vec4(uRotation * aPos.xy, aPos.z, 1.0);
+    gl_Position = uMVP * vec4(aPos, 1.0);
+    faceColor = aColor;
 }
 )";
 
 const char* fragmentSrc = R"(
 #version 330 core
+in vec3 faceColor;
 out vec4 FragColor;
-uniform vec4 uColor;
+uniform float uBrightness;
 void main() {
-    FragColor = uColor;
+    FragColor = vec4(faceColor * uBrightness, 1.0);
 }
 )";
 
@@ -69,6 +74,7 @@ int main() {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    glfwWindowHint(GLFW_DEPTH_BITS, 24);
 
     GLFWwindow* window = glfwCreateWindow(1280, 720, "OpenGL", nullptr, nullptr); // Windowed
     if (!window) {
@@ -133,10 +139,51 @@ int main() {
     glDeleteShader(fragmentShader);
 
 
-    float vertices[] = {
-        -0.5f, -0.5f, 0.0f, // Bottom-left
-         0.5f, -0.5f, 0.0f, // Bottom-right
-         0.5f,  0.5f, 0.0f  // Top-center
+    struct Vertex {
+        float position[3];
+        float color[3];
+    };
+
+    Vertex vertices[] = {
+        // Front (+Z): red
+        {{-0.5f, -0.5f,  0.5f}, {1.0f, 0.0f, 0.0f}},
+        {{ 0.5f, -0.5f,  0.5f}, {1.0f, 0.0f, 0.0f}},
+        {{ 0.5f,  0.5f,  0.5f}, {1.0f, 0.0f, 0.0f}},
+        {{-0.5f,  0.5f,  0.5f}, {1.0f, 0.0f, 0.0f}},
+        // Back (-Z): green
+        {{-0.5f, -0.5f, -0.5f}, {0.0f, 1.0f, 0.0f}},
+        {{ 0.5f, -0.5f, -0.5f}, {0.0f, 1.0f, 0.0f}},
+        {{ 0.5f,  0.5f, -0.5f}, {0.0f, 1.0f, 0.0f}},
+        {{-0.5f,  0.5f, -0.5f}, {0.0f, 1.0f, 0.0f}},
+        // Left (-X): blue
+        {{-0.5f, -0.5f, -0.5f}, {0.0f, 0.0f, 1.0f}},
+        {{-0.5f, -0.5f,  0.5f}, {0.0f, 0.0f, 1.0f}},
+        {{-0.5f,  0.5f,  0.5f}, {0.0f, 0.0f, 1.0f}},
+        {{-0.5f,  0.5f, -0.5f}, {0.0f, 0.0f, 1.0f}},
+        // Right (+X): yellow
+        {{ 0.5f, -0.5f,  0.5f}, {1.0f, 1.0f, 0.0f}},
+        {{ 0.5f, -0.5f, -0.5f}, {1.0f, 1.0f, 0.0f}},
+        {{ 0.5f,  0.5f, -0.5f}, {1.0f, 1.0f, 0.0f}},
+        {{ 0.5f,  0.5f,  0.5f}, {1.0f, 1.0f, 0.0f}},
+        // Top (+Y): magenta
+        {{-0.5f,  0.5f,  0.5f}, {1.0f, 0.0f, 1.0f}},
+        {{ 0.5f,  0.5f,  0.5f}, {1.0f, 0.0f, 1.0f}},
+        {{ 0.5f,  0.5f, -0.5f}, {1.0f, 0.0f, 1.0f}},
+        {{-0.5f,  0.5f, -0.5f}, {1.0f, 0.0f, 1.0f}},
+        // Bottom (-Y): cyan
+        {{-0.5f, -0.5f, -0.5f}, {0.0f, 1.0f, 1.0f}},
+        {{ 0.5f, -0.5f, -0.5f}, {0.0f, 1.0f, 1.0f}},
+        {{ 0.5f, -0.5f,  0.5f}, {0.0f, 1.0f, 1.0f}},
+        {{-0.5f, -0.5f,  0.5f}, {0.0f, 1.0f, 1.0f}}
+    };
+
+    unsigned int indices[] = {
+         0,  1,  2,  2,  3,  0,
+         4,  5,  6,  6,  7,  4,
+         8,  9, 10, 10, 11,  8,
+        12, 13, 14, 14, 15, 12,
+        16, 17, 18, 18, 19, 16,
+        20, 21, 22, 22, 23, 20
     };
 
     GLuint vao;
@@ -147,11 +194,22 @@ int main() {
     glGenBuffers(1, &vbo);
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
     glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
-    glEnableVertexAttribArray(0);
 
-    GLint colorLoc = glGetUniformLocation(shaderProgram, "uColor");
-    GLint rotationLoc = glGetUniformLocation(shaderProgram, "uRotation");
+    GLuint ebo;
+    glGenBuffers(1, &ebo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices), indices, GL_STATIC_DRAW);
+
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)0);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)(3 * sizeof(float)));
+    glEnableVertexAttribArray(1);
+
+    GLint mvpLoc = glGetUniformLocation(shaderProgram, "uMVP");
+    GLint brightnessLoc = glGetUniformLocation(shaderProgram, "uBrightness");
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glClearDepth(1.0);
     
     while (!glfwWindowShouldClose(window))
     {
@@ -162,21 +220,34 @@ int main() {
         }
 
         glClearColor(0.12f, 0.13f, 0.16f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         glUseProgram(shaderProgram);
         float time = static_cast<float>(glfwGetTime());
-        float cosine = std::cos(time);
-        float sine = std::sin(time);
-        glm::mat2 rotation(cosine, sine, -sine, cosine);
-        glUniformMatrix2fv(rotationLoc, 1, GL_FALSE, &rotation[0][0]);
-        glUniform4f (colorLoc, std::sin(time)* 0.5f + 0.5f, 0.5f, 0.2f, 1.0f);
-        glBindVertexArray(vao);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
+        int width, height;
+        glfwGetFramebufferSize(window, &width, &height);
+        if (width > 0 && height > 0) {
+            glm::mat4 model = glm::rotate(glm::mat4(1.0f), time, glm::vec3(0.0f, 0.0f, 1.0f));
+            model = glm::rotate(model, glm::radians(25.0f), glm::vec3(1.0f, 0.0f, 0.0f));
+            glm::mat4 view = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, -3.0f));
+            glm::mat4 projection = glm::perspective(
+                glm::radians(45.0f),
+                static_cast<float>(width) / static_cast<float>(height),
+                0.1f,
+                100.0f
+            );
+            glm::mat4 mvp = projection * view * model;
+
+            glUniformMatrix4fv(mvpLoc, 1, GL_FALSE, &mvp[0][0]);
+            glUniform1f(brightnessLoc, 0.85f + 0.15f * std::sin(time));
+            glBindVertexArray(vao);
+            glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_INT, 0);
+        }
 
         glfwSwapBuffers(window);
     }
 
+    glDeleteBuffers(1, &ebo);
     glDeleteBuffers(1, &vbo);
     glDeleteVertexArrays(1, &vao);
 
