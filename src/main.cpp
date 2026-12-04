@@ -4,6 +4,7 @@
 #include <GLFW/glfw3.h>
 #include <glm/glm.hpp>
 #include <cstdio>
+#include <cmath>
 
 void onFramebufferResize(GLFWwindow* window, int width, int height) {
     glViewport(0, 0, width, height);
@@ -19,6 +20,7 @@ void main() {
 
 const char* fragmentSrc = R"(
 #version 330 core
+out vec4 FragColor;
 uniform vec4 uColor;
 void main() {
     FragColor = uColor;
@@ -107,7 +109,6 @@ int main() {
     glAttachShader(shaderProgram, vertexShader);
     glAttachShader(shaderProgram, fragmentShader);
     glLinkProgram(shaderProgram);
-    glGetUniformLocation(shaderProgram, "uColor");
 
     GLint linked = 0;
     glGetProgramiv(shaderProgram, GL_LINK_STATUS, &linked);
@@ -147,6 +148,8 @@ int main() {
     glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
     glEnableVertexAttribArray(0);
+
+    GLint colorLoc = glGetUniformLocation(shaderProgram, "uColor");
     
     while (!glfwWindowShouldClose(window))
     {
@@ -160,6 +163,7 @@ int main() {
         glClear(GL_COLOR_BUFFER_BIT);
 
         glUseProgram(shaderProgram);
+        glUniform4f (colorLoc, std::sin((float)glfwGetTime())* 0.5f + 0.5f, 0.5f, 0.2f, 1.0f);
         glBindVertexArray(vao);
         glDrawArrays(GL_TRIANGLES, 0, 3);
 
