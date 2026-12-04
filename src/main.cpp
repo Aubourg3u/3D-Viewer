@@ -19,9 +19,9 @@ void main() {
 
 const char* fragmentSrc = R"(
 #version 330 core
-out vec4 FragColor;
+uniform vec4 uColor;
 void main() {
-    FragColor = vec4(1.0, 0.5, 0.2, 1.0);
+    FragColor = uColor;
 }
 )";
 
@@ -107,6 +107,7 @@ int main() {
     glAttachShader(shaderProgram, vertexShader);
     glAttachShader(shaderProgram, fragmentShader);
     glLinkProgram(shaderProgram);
+    glGetUniformLocation(shaderProgram, "uColor");
 
     GLint linked = 0;
     glGetProgramiv(shaderProgram, GL_LINK_STATUS, &linked);
