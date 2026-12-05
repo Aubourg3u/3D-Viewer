@@ -39,4 +39,4 @@ OBJ vertex positions and polygon faces are imported. Positive and negative verte
 
 Binary VTK, `POLYDATA`, point-data arrays, non-integer or multi-component cell scalars, and unsupported VTK cell/attribute types are rejected with an error rather than silently discarded. Additional file formats should be implemented as separate import adapters that normalize into `GeologicalModel` and save through `ModelFile`.
 
-In the application, **File > Convert Mesh…** accepts VTK and OBJ files. The resulting `.vgeo` is written next to the source file; an existing destination is never overwritten. The converted model is not yet loaded into the renderer.
+In the application, **File > Convert Mesh…** accepts VTK and OBJ files. The resulting `.vgeo` is written next to the source file. If the destination already exists, the application asks before replacing it. After conversion, the saved file is reopened and its mesh is displayed in the renderer. Surface cells are drawn directly; for volume cells, only exterior faces are drawn.

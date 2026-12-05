@@ -121,6 +121,14 @@ void testRoundTrip(const std::filesystem::path& path) {
     require(actual.meshes[1].regions.size() == 1, "Second mesh region did not survive round-trip.");
     require(actual.meshes[1].regions[0].properties == expected.meshes[1].regions[0].properties,
         "Region properties were not scoped to their mesh.");
+
+    GeologicalModel replacement = expected;
+    replacement.name = "Replacement model";
+    replacement.meshes.resize(1);
+    ModelFile::save(path, replacement);
+    const GeologicalModel overwritten = ModelFile::load(path);
+    require(overwritten.name == replacement.name, "Existing VGEO model was not replaced.");
+    require(overwritten.meshes.size() == 1, "Old meshes remained after replacing a VGEO model.");
 }
 
 void testInvalidConnectivity() {

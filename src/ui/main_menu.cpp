@@ -35,6 +35,44 @@ bool MainMenu::draw(float time) {
         ImGui::EndMainMenuBar();
     }
 
+    if (openOverwritePrompt_) {
+        ImGui::OpenPopup("Replace existing VGEO file?");
+        openOverwritePrompt_ = false;
+    }
+
+    bool overwritePopupOpen = overwritePromptOpen_;
+    if (ImGui::BeginPopupModal(
+            "Replace existing VGEO file?",
+            &overwritePopupOpen,
+            ImGuiWindowFlags_AlwaysAutoResize)) {
+        const std::string outputPath = pendingOutputPath_.u8string();
+        ImGui::TextWrapped("A converted file already exists:\n%s\nReplace it?", outputPath.c_str());
+        if (ImGui::Button("Replace")) {
+            const std::filesystem::path sourcePath = pendingSourcePath_;
+            const std::filesystem::path destinationPath = pendingOutputPath_;
+            pendingSourcePath_.clear();
+            pendingOutputPath_.clear();
+            overwritePromptOpen_ = false;
+            ImGui::CloseCurrentPopup();
+            convertMeshFile(sourcePath, destinationPath);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) {
+            pendingSourcePath_.clear();
+            pendingOutputPath_.clear();
+            overwritePromptOpen_ = false;
+            overwritePopupOpen = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
+    if (!overwritePopupOpen && overwritePromptOpen_) {
+        pendingSourcePath_.clear();
+        pendingOutputPath_.clear();
+        overwritePromptOpen_ = false;
+    }
+
     const ImGuiIO& io = ImGui::GetIO();
     const float menuBarHeight = ImGui::GetFrameHeight();
     ImGui::SetNextWindowPos(ImVec2(0.0f, menuBarHeight));
@@ -114,13 +152,28 @@ void MainMenu::convertMesh() {
 
         std::error_code filesystemError;
         if (std::filesystem::exists(outputPath, filesystemError)) {
-            throw std::runtime_error("Output already exists; it was not overwritten: " + outputPath.u8string());
+            pendingSourcePath_ = sourcePath;
+            pendingOutputPath_ = outputPath;
+            overwritePromptOpen_ = true;
+            openOverwritePrompt_ = true;
+            return;
         }
         if (filesystemError) {
             throw std::filesystem::filesystem_error(
                 "Unable to check the output path", outputPath, filesystemError);
         }
 
+        convertMeshFile(sourcePath, outputPath);
+    } catch (const std::exception& error) {
+        status_ = error.what();
+        statusIsError_ = true;
+    }
+}
+
+void MainMenu::convertMeshFile(
+    const std::filesystem::path& sourcePath,
+    const std::filesystem::path& outputPath) {
+    try {
         std::string extension = sourcePath.extension().u8string();
         std::transform(extension.begin(), extension.end(), extension.begin(), [](char character) {
             return character >= 'A' && character <= 'Z'
@@ -137,7 +190,9 @@ void MainMenu::convertMesh() {
             throw std::runtime_error("Unsupported mesh file extension: " + extension);
         }
         geology::ModelFile::save(outputPath, model);
-        status_ = "Conversion complete: " + outputPath.u8string();
+        const geology::GeologicalModel loadedModel = geology::ModelFile::load(outputPath);
+        renderer_.loadModel(loadedModel);
+        status_ = "Converted and loaded: " + loadedModel.name;
         statusIsError_ = false;
     } catch (const std::exception& error) {
         status_ = error.what();
