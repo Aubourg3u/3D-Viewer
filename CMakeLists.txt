@@ -79,6 +79,10 @@ target_link_libraries(viewer PRIVATE viewer_core)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(viewer_camera_tests tests/camera_tests.cpp)
+    target_link_libraries(viewer_camera_tests PRIVATE viewer_core)
+    add_test(NAME viewer_camera_tests COMMAND viewer_camera_tests)
+
     add_executable(viewer_model_tests tests/model_file_tests.cpp)
     target_link_libraries(viewer_model_tests PRIVATE viewer_core)
     add_test(NAME viewer_model_tests COMMAND viewer_model_tests)

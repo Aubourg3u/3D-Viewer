@@ -113,9 +113,14 @@ void MainMenu::drawViewer(float time) {
     ImGui::Image(texture, available,
         ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
 
-    if (ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
-        const ImVec2 delta = ImGui::GetIO().MouseDelta;
-        camera_.orbit(delta.x, delta.y);
+    if (ImGui::IsItemHovered()) {
+        const ImGuiIO& io = ImGui::GetIO();
+        if (io.MouseWheel != 0.0f) {
+            camera_.zoom(io.MouseWheel);
+        }
+        if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+            camera_.orbit(io.MouseDelta.x, io.MouseDelta.y);
+        }
     }
 }
 

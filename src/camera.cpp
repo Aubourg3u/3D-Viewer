@@ -2,6 +2,9 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <algorithm>
+#include <cmath>
+
 namespace viewer {
 
 void OrbitCamera::orbit(float deltaX, float deltaY) {
@@ -15,6 +18,18 @@ void OrbitCamera::orbit(float deltaX, float deltaY) {
     } else if (pitch_ < -pitchLimit) {
         pitch_ = -pitchLimit;
     }
+}
+
+void OrbitCamera::zoom(float wheelDelta) {
+    constexpr float sensitivity = 0.12f;
+    constexpr float minimumRadius = 1.15f;
+    constexpr float maximumRadius = 80.0f;
+
+    radius_ = std::clamp(
+        radius_ * std::exp(-wheelDelta * sensitivity),
+        minimumRadius,
+        maximumRadius
+    );
 }
 
 glm::mat4 OrbitCamera::viewMatrix() const {
