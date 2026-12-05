@@ -27,6 +27,7 @@ private:
     bool imguiContextCreated_ = false;
     bool imguiGlfwInitialized_ = false;
     bool imguiOpenGLInitialized_ = false;
+    bool nfdInitialized_ = false;
     bool rendererInitialized_ = false;
 
     OrbitCamera camera_;

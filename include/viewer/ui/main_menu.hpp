@@ -3,6 +3,8 @@
 #include "viewer/camera.hpp"
 #include "viewer/renderer.hpp"
 
+#include <string>
+
 namespace viewer {
 
 class MainMenu {
@@ -13,9 +15,12 @@ public:
 
 private:
     void drawViewer(float time);
+    void convertMesh();
 
     Renderer& renderer_;
     OrbitCamera& camera_;
+    std::string status_;
+    bool statusIsError_ = false;
 };
 
 }

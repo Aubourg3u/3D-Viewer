@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.20)
 project(Viewer3D LANGUAGES C CXX)
 
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -22,8 +26,27 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(imgui)
 
+FetchContent_Declare(
+    sqlite
+    URL https://www.sqlite.org/2025/sqlite-amalgamation-3500400.zip
+)
+FetchContent_MakeAvailable(sqlite)
+
+set(NFD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(NFD_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    nfd
+    GIT_REPOSITORY https://github.com/btzy/nativefiledialog-extended.git
+    GIT_TAG v1.4.1
+    GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(nfd)
+
 add_library(glad STATIC external/glad/src/gl.c)
 target_include_directories(glad PUBLIC external/glad/include)
+
+add_library(sqlite3 STATIC ${sqlite_SOURCE_DIR}/sqlite3.c)
+target_include_directories(sqlite3 PUBLIC ${sqlite_SOURCE_DIR})
 
 add_library(imgui STATIC
     ${imgui_SOURCE_DIR}/imgui.cpp
@@ -42,11 +65,29 @@ target_link_libraries(imgui PUBLIC glfw)
 add_library(viewer_core
     src/app.cpp
     src/camera.cpp
+    src/geology/model_file.cpp
+    src/geology/obj_importer.cpp
+    src/geology/vtk_importer.cpp
     src/renderer.cpp
     src/ui/main_menu.cpp
 )
 target_include_directories(viewer_core PUBLIC include)
-target_link_libraries(viewer_core PUBLIC glfw glm::glm glad imgui)
+target_link_libraries(viewer_core PUBLIC glfw glm::glm glad imgui sqlite3 nfd)
 
 add_executable(viewer src/main.cpp)
 target_link_libraries(viewer PRIVATE viewer_core)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(viewer_model_tests tests/model_file_tests.cpp)
+    target_link_libraries(viewer_model_tests PRIVATE viewer_core)
+    add_test(NAME viewer_model_tests COMMAND viewer_model_tests)
+
+    add_executable(viewer_vtk_importer_tests tests/vtk_importer_tests.cpp)
+    target_link_libraries(viewer_vtk_importer_tests PRIVATE viewer_core)
+    add_test(NAME viewer_vtk_importer_tests COMMAND viewer_vtk_importer_tests)
+
+    add_executable(viewer_obj_importer_tests tests/obj_importer_tests.cpp)
+    target_link_libraries(viewer_obj_importer_tests PRIVATE viewer_core)
+    add_test(NAME viewer_obj_importer_tests COMMAND viewer_obj_importer_tests)
+endif()
