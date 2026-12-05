@@ -4,31 +4,28 @@
 
 #include <cmath>
 #include <cstdint>
-#include <utility>
 
 namespace viewer {
 
 MainMenu::MainMenu(Renderer& renderer, OrbitCamera& camera)
-    : renderer_(renderer), camera_(camera) {
-    addTab("Visualisation", [this](float time) {
-        drawViewer(time);
-    });
-    addTab("Géologie", [](float) {
-        ImGui::TextUnformatted("L’import et l’exploration des données géologiques seront ajoutés ici.");
-    });
-    addTab("Simulation", [](float) {
-        ImGui::TextUnformatted("Les outils de simulation seront ajoutés ici.");
-    });
-}
+    : renderer_(renderer), camera_(camera) {}
 
-void MainMenu::addTab(std::string label, std::function<void(float)> content) {
-    tabs_.push_back({std::move(label), std::move(content)});
-}
+bool MainMenu::draw(float time) {
+    bool shouldExit = false;
+    if (ImGui::BeginMainMenuBar()) {
+        if (ImGui::BeginMenu("File")) {
+            ImGui::MenuItem("Open...", "Ctrl+O", false, false);
+            ImGui::Separator();
+            shouldExit = ImGui::MenuItem("Exit");
+            ImGui::EndMenu();
+        }
+        ImGui::EndMainMenuBar();
+    }
 
-void MainMenu::draw(float time) {
     const ImGuiIO& io = ImGui::GetIO();
-    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
-    ImGui::SetNextWindowSize(io.DisplaySize);
+    const float menuBarHeight = ImGui::GetFrameHeight();
+    ImGui::SetNextWindowPos(ImVec2(0.0f, menuBarHeight));
+    ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, io.DisplaySize.y - menuBarHeight));
 
     constexpr ImGuiWindowFlags flags =
         ImGuiWindowFlags_NoTitleBar |
@@ -38,16 +35,9 @@ void MainMenu::draw(float time) {
         ImGuiWindowFlags_NoSavedSettings;
 
     ImGui::Begin("Workspace", nullptr, flags);
-    if (ImGui::BeginTabBar("WorkspaceTabs")) {
-        for (const Tab& tab : tabs_) {
-            if (ImGui::BeginTabItem(tab.label.c_str())) {
-                tab.content(time);
-                ImGui::EndTabItem();
-            }
-        }
-        ImGui::EndTabBar();
-    }
+    drawViewer(time);
     ImGui::End();
+    return shouldExit;
 }
 
 void MainMenu::drawViewer(float time) {

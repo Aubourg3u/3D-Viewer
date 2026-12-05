@@ -42,7 +42,9 @@ int Application::run() {
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
-        mainMenu_.draw(static_cast<float>(glfwGetTime()));
+        if (mainMenu_.draw(static_cast<float>(glfwGetTime()))) {
+            glfwSetWindowShouldClose(window_, GLFW_TRUE);
+        }
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         glfwSwapBuffers(window_);
