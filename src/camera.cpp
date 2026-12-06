@@ -45,4 +45,8 @@ glm::mat4 OrbitCamera::viewMatrix() const {
     );
 }
 
+float OrbitCamera::distance() const noexcept {
+    return radius_;
+}
+
 }
