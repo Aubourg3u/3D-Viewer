@@ -8,14 +8,52 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <map>
 #include <stdexcept>
 #include <system_error>
+#include <type_traits>
+#include <utility>
+#include <variant>
 
 #include "viewer/geology/model.hpp"
 #include "viewer/geology/obj_importer.hpp"
 #include "viewer/geology/vtk_importer.hpp"
 
 namespace viewer {
+namespace {
+
+const char* cellTypeName(geology::CellType type) {
+    switch (type) {
+    case geology::CellType::Triangle:
+        return "Triangle";
+    case geology::CellType::Quadrilateral:
+        return "Quadrilateral";
+    case geology::CellType::Tetrahedron:
+        return "Tetrahedron";
+    case geology::CellType::Hexahedron:
+        return "Hexahedron";
+    case geology::CellType::Wedge:
+        return "Wedge";
+    case geology::CellType::Pyramid:
+        return "Pyramid";
+    }
+    return "Unknown";
+}
+
+std::string propertyValueText(const geology::PropertyValue& value) {
+    return std::visit([](const auto& typedValue) {
+        using ValueType = std::decay_t<decltype(typedValue)>;
+        if constexpr (std::is_same_v<ValueType, bool>) {
+            return std::string(typedValue ? "true" : "false");
+        } else if constexpr (std::is_same_v<ValueType, std::string>) {
+            return typedValue;
+        } else {
+            return std::to_string(typedValue);
+        }
+    }, value);
+}
+
+}
 
 MainMenu::MainMenu(Renderer& renderer, OrbitCamera& camera)
     : renderer_(renderer), camera_(camera) {}
@@ -24,12 +62,18 @@ bool MainMenu::draw(float time) {
     bool shouldExit = false;
     if (ImGui::BeginMainMenuBar()) {
         if (ImGui::BeginMenu("File")) {
-            ImGui::MenuItem("Open VGEO...", "Ctrl+O", false, false);
+            if (ImGui::MenuItem("Open VGEO...", "Ctrl+O")) {
+                openModelFile();
+            }
             if (ImGui::MenuItem("Convert Mesh...")) {
                 convertMesh();
             }
             ImGui::Separator();
             shouldExit = ImGui::MenuItem("Exit");
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("View")) {
+            ImGui::MenuItem("Region Explorer", nullptr, &showRegionExplorer_);
             ImGui::EndMenu();
         }
         ImGui::EndMainMenuBar();
@@ -92,9 +136,96 @@ bool MainMenu::draw(float time) {
             : ImVec4(0.45f, 0.85f, 0.5f, 1.0f);
         ImGui::TextColored(color, "%s", status_.c_str());
     }
+    if (showRegionExplorer_) {
+        drawRegionExplorer();
+        ImGui::SameLine();
+    }
     drawViewer(time);
     ImGui::End();
     return shouldExit;
+}
+
+void MainMenu::drawRegionExplorer() {
+    const float availableWidth = ImGui::GetContentRegionAvail().x;
+    const float panelWidth = std::min(320.0f, availableWidth * 0.35f);
+    ImGui::BeginChild("RegionExplorer", ImVec2(panelWidth, 0.0f), true);
+    ImGui::TextUnformatted("Region explorer");
+    ImGui::Separator();
+
+    if (!hasLoadedModel_) {
+        ImGui::TextWrapped("Convert a VTK or OBJ mesh to explore its regions.");
+        ImGui::EndChild();
+        return;
+    }
+
+    for (std::size_t meshIndex = 0; meshIndex < currentModel_.meshes.size(); ++meshIndex) {
+        const geology::Mesh& mesh = currentModel_.meshes[meshIndex];
+        ImGui::PushID(static_cast<int>(meshIndex));
+        if (ImGui::TreeNode(mesh.name.c_str())) {
+            for (std::size_t regionIndex = 0; regionIndex < mesh.regions.size(); ++regionIndex) {
+                const geology::Region& region = mesh.regions[regionIndex];
+                ImGui::PushID(static_cast<int>(regionIndex));
+                const bool selected =
+                    hasSelectedRegion_ &&
+                    selectedMeshIndex_ == meshIndex &&
+                    selectedRegionIndex_ == regionIndex;
+                if (ImGui::Selectable(region.name.c_str(), selected)) {
+                    selectedMeshIndex_ = meshIndex;
+                    selectedRegionIndex_ = regionIndex;
+                    hasSelectedRegion_ = true;
+                }
+                ImGui::PopID();
+            }
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+    }
+
+    if (hasSelectedRegion_ &&
+        selectedMeshIndex_ < currentModel_.meshes.size() &&
+        selectedRegionIndex_ < currentModel_.meshes[selectedMeshIndex_].regions.size()) {
+        const geology::Mesh& mesh = currentModel_.meshes[selectedMeshIndex_];
+        const geology::Region& region = mesh.regions[selectedRegionIndex_];
+        ImGui::Separator();
+        ImGui::TextUnformatted("Region details");
+        ImGui::TextWrapped("Name: %s", region.name.c_str());
+        ImGui::TextWrapped("Mesh: %s", mesh.name.c_str());
+        ImGui::Text("Cells: %zu", region.cellIndices.size());
+
+        std::map<geology::CellType, std::size_t> cellTypeCounts;
+        for (const std::uint64_t cellIndex : region.cellIndices) {
+            ++cellTypeCounts[mesh.cells[static_cast<std::size_t>(cellIndex)].type];
+        }
+        if (!cellTypeCounts.empty()) {
+            ImGui::TextUnformatted("Cell types:");
+            for (const auto& entry : cellTypeCounts) {
+                ImGui::BulletText("%s: %zu", cellTypeName(entry.first), entry.second);
+            }
+        }
+
+        const Renderer::RegionColorKey colorKey(selectedMeshIndex_, selectedRegionIndex_);
+        const auto colorOverride = regionColorOverrides_.find(colorKey);
+        glm::vec3 color = colorOverride != regionColorOverrides_.end()
+            ? colorOverride->second
+            : Renderer::defaultRegionColor(selectedRegionIndex_);
+        if (ImGui::ColorEdit3("Color", &color.x)) {
+            regionColorOverrides_[colorKey] = color;
+            renderer_.loadModel(currentModel_, regionColorOverrides_);
+        }
+
+        ImGui::Separator();
+        ImGui::TextUnformatted("Properties");
+        if (region.properties.empty()) {
+            ImGui::TextDisabled("No properties");
+        } else {
+            for (const auto& property : region.properties) {
+                const std::string value = propertyValueText(property.second);
+                ImGui::TextWrapped("%s: %s", property.first.c_str(), value.c_str());
+            }
+        }
+    }
+
+    ImGui::EndChild();
 }
 
 void MainMenu::drawViewer(float time) {
@@ -121,6 +252,40 @@ void MainMenu::drawViewer(float time) {
         if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
             camera_.orbit(io.MouseDelta.x, io.MouseDelta.y);
         }
+    }
+}
+
+void MainMenu::openModelFile() {
+    const nfdu8filteritem_t filter{"VGEO geological model", "vgeo"};
+    nfdu8char_t* selectedPath = nullptr;
+    const nfdresult_t result = NFD_OpenDialogU8(&selectedPath, &filter, 1, nullptr);
+    if (result == NFD_CANCEL) {
+        return;
+    }
+    if (result == NFD_ERROR) {
+        const char* error = NFD_GetError();
+        status_ = std::string("File dialog failed: ") + (error != nullptr ? error : "unknown error");
+        statusIsError_ = true;
+        return;
+    }
+    if (selectedPath == nullptr) {
+        status_ = "File dialog returned an empty path.";
+        statusIsError_ = true;
+        return;
+    }
+
+    const auto releasePath = [](nfdu8char_t* path) {
+        if (path != nullptr) {
+            NFD_FreePathU8(path);
+        }
+    };
+    const std::unique_ptr<nfdu8char_t, decltype(releasePath)> selectedPathOwner(selectedPath, releasePath);
+
+    try {
+        loadVgeo(std::filesystem::u8path(selectedPathOwner.get()), "Loaded: ");
+    } catch (const std::exception& error) {
+        status_ = error.what();
+        statusIsError_ = true;
     }
 }
 
@@ -195,14 +360,22 @@ void MainMenu::convertMeshFile(
             throw std::runtime_error("Unsupported mesh file extension: " + extension);
         }
         geology::ModelFile::save(outputPath, model);
-        const geology::GeologicalModel loadedModel = geology::ModelFile::load(outputPath);
-        renderer_.loadModel(loadedModel);
-        status_ = "Converted and loaded: " + loadedModel.name;
-        statusIsError_ = false;
+        loadVgeo(outputPath, "Converted and loaded: ");
     } catch (const std::exception& error) {
         status_ = error.what();
         statusIsError_ = true;
     }
+}
+
+void MainMenu::loadVgeo(const std::filesystem::path& path, const char* successMessage) {
+    geology::GeologicalModel loadedModel = geology::ModelFile::load(path);
+    renderer_.loadModel(loadedModel);
+    currentModel_ = std::move(loadedModel);
+    regionColorOverrides_.clear();
+    hasLoadedModel_ = true;
+    hasSelectedRegion_ = false;
+    status_ = successMessage + currentModel_.name;
+    statusIsError_ = false;
 }
 
 }

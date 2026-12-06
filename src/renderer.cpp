@@ -55,20 +55,6 @@ struct VolumeFace {
     std::size_t occurrenceCount = 0;
 };
 
-glm::vec3 regionColor(std::size_t index) {
-    static const glm::vec3 palette[] = {
-        {0.95f, 0.39f, 0.31f},
-        {0.30f, 0.70f, 0.47f},
-        {0.31f, 0.55f, 0.91f},
-        {0.93f, 0.72f, 0.31f},
-        {0.69f, 0.43f, 0.83f},
-        {0.25f, 0.75f, 0.78f},
-        {0.90f, 0.48f, 0.68f},
-        {0.66f, 0.72f, 0.33f}
-    };
-    return palette[index % (sizeof(palette) / sizeof(palette[0]))];
-}
-
 std::vector<std::vector<std::size_t>> volumeCellFaces(geology::CellType type) {
     using Face = std::vector<std::size_t>;
     switch (type) {
@@ -148,6 +134,20 @@ GLuint compileShader(GLenum type, const char* source) {
     return shader;
 }
 
+}
+
+glm::vec3 Renderer::defaultRegionColor(std::size_t regionIndex) noexcept {
+    static const glm::vec3 palette[] = {
+        {0.95f, 0.39f, 0.31f},
+        {0.30f, 0.70f, 0.47f},
+        {0.31f, 0.55f, 0.91f},
+        {0.93f, 0.72f, 0.31f},
+        {0.69f, 0.43f, 0.83f},
+        {0.25f, 0.75f, 0.78f},
+        {0.90f, 0.48f, 0.68f},
+        {0.66f, 0.72f, 0.33f}
+    };
+    return palette[regionIndex % (sizeof(palette) / sizeof(palette[0]))];
 }
 
 void Renderer::initialize() {
@@ -250,7 +250,9 @@ void Renderer::initialize() {
     glGenRenderbuffers(1, &depthBuffer_);
 }
 
-void Renderer::loadModel(const geology::GeologicalModel& model) {
+void Renderer::loadModel(
+    const geology::GeologicalModel& model,
+    const RegionColorOverrides& regionColorOverrides) {
     geology::validateModel(model);
 
     glm::dvec3 minimum(std::numeric_limits<double>::max());
@@ -273,16 +275,23 @@ void Renderer::loadModel(const geology::GeologicalModel& model) {
     const double boundingRadius = std::hypot(halfExtent.x, halfExtent.y, halfExtent.z);
     std::vector<Vertex> vertices;
     std::vector<GLuint> indices;
-    for (const geology::Mesh& mesh : model.meshes) {
+    for (std::size_t meshIndex = 0; meshIndex < model.meshes.size(); ++meshIndex) {
+        const geology::Mesh& mesh = model.meshes[meshIndex];
         std::vector<glm::vec3> cellColors(mesh.cells.size(), glm::vec3(0.68f, 0.76f, 0.84f));
-        std::vector<bool> hasRegionColor(mesh.cells.size(), false);
+        std::vector<bool> hasCellColor(mesh.cells.size(), false);
+        std::vector<bool> hasCustomCellColor(mesh.cells.size(), false);
         for (std::size_t regionIndex = 0; regionIndex < mesh.regions.size(); ++regionIndex) {
-            const glm::vec3 color = regionColor(regionIndex);
+            const auto customColor = regionColorOverrides.find({meshIndex, regionIndex});
+            const bool isCustomColor = customColor != regionColorOverrides.end();
+            const glm::vec3 color = isCustomColor
+                ? customColor->second
+                : defaultRegionColor(regionIndex);
             for (const std::uint64_t cellIndex : mesh.regions[regionIndex].cellIndices) {
                 const std::size_t index = static_cast<std::size_t>(cellIndex);
-                if (!hasRegionColor[index]) {
+                if (!hasCellColor[index] || (isCustomColor && !hasCustomCellColor[index])) {
                     cellColors[index] = color;
-                    hasRegionColor[index] = true;
+                    hasCellColor[index] = true;
+                    hasCustomCellColor[index] = isCustomColor;
                 }
             }
         }

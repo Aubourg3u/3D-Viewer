@@ -3,6 +3,10 @@
 #include <glad/gl.h>
 #include <glm/glm.hpp>
 
+#include <cstddef>
+#include <map>
+#include <utility>
+
 namespace viewer::geology {
 struct GeologicalModel;
 }
@@ -11,12 +15,18 @@ namespace viewer {
 
 class Renderer {
 public:
+    using RegionColorKey = std::pair<std::size_t, std::size_t>;
+    using RegionColorOverrides = std::map<RegionColorKey, glm::vec3>;
+
     void initialize();
-    void loadModel(const geology::GeologicalModel& model);
+    void loadModel(
+        const geology::GeologicalModel& model,
+        const RegionColorOverrides& regionColorOverrides = {});
     void render(const glm::mat4& view, int width, int height, float time);
     void shutdown() noexcept;
 
     GLuint colorTexture() const noexcept;
+    static glm::vec3 defaultRegionColor(std::size_t regionIndex) noexcept;
 
 private:
     void resizeFramebuffer(int width, int height);
