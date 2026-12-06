@@ -21,7 +21,7 @@ FetchContent_MakeAvailable(glfw glm)
 FetchContent_Declare(
     imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
-    GIT_TAG v1.91.9b
+    GIT_TAG v1.91.9b-docking
     GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(imgui)
@@ -69,6 +69,12 @@ add_library(viewer_core
     src/geology/obj_importer.cpp
     src/geology/vtk_importer.cpp
     src/renderer.cpp
+    src/rendering/cell_edges.cpp
+    src/rendering/crease_edges.cpp
+    src/rendering/mesh_normals.cpp
+    src/rendering/region_palette.cpp
+    src/rendering/scene_metadata.cpp
+    src/rendering/volume_cell_faces.cpp
     src/ui/main_menu.cpp
 )
 target_include_directories(viewer_core PUBLIC include)
@@ -82,6 +88,30 @@ if(BUILD_TESTING)
     add_executable(viewer_camera_tests tests/camera_tests.cpp)
     target_link_libraries(viewer_camera_tests PRIVATE viewer_core)
     add_test(NAME viewer_camera_tests COMMAND viewer_camera_tests)
+
+    add_executable(viewer_mesh_normals_tests tests/mesh_normals_tests.cpp)
+    target_link_libraries(viewer_mesh_normals_tests PRIVATE viewer_core)
+    add_test(NAME viewer_mesh_normals_tests COMMAND viewer_mesh_normals_tests)
+
+    add_executable(viewer_crease_edges_tests tests/crease_edges_tests.cpp)
+    target_link_libraries(viewer_crease_edges_tests PRIVATE viewer_core)
+    add_test(NAME viewer_crease_edges_tests COMMAND viewer_crease_edges_tests)
+
+    add_executable(viewer_cell_edges_tests tests/cell_edges_tests.cpp)
+    target_link_libraries(viewer_cell_edges_tests PRIVATE viewer_core)
+    add_test(NAME viewer_cell_edges_tests COMMAND viewer_cell_edges_tests)
+
+    add_executable(viewer_region_palette_tests tests/region_palette_tests.cpp)
+    target_link_libraries(viewer_region_palette_tests PRIVATE viewer_core)
+    add_test(NAME viewer_region_palette_tests COMMAND viewer_region_palette_tests)
+
+    add_executable(viewer_scene_metadata_tests tests/scene_metadata_tests.cpp)
+    target_link_libraries(viewer_scene_metadata_tests PRIVATE viewer_core)
+    add_test(NAME viewer_scene_metadata_tests COMMAND viewer_scene_metadata_tests)
+
+    add_executable(viewer_volume_cell_faces_tests tests/volume_cell_faces_tests.cpp)
+    target_link_libraries(viewer_volume_cell_faces_tests PRIVATE viewer_core)
+    add_test(NAME viewer_volume_cell_faces_tests COMMAND viewer_volume_cell_faces_tests)
 
     add_executable(viewer_model_tests tests/model_file_tests.cpp)
     target_link_libraries(viewer_model_tests PRIVATE viewer_core)

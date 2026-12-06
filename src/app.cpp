@@ -7,7 +7,11 @@
 #include <imgui_impl_opengl3.h>
 #include <nfd.h>
 
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
 #include <iostream>
+#include <string>
 
 namespace viewer {
 
@@ -65,6 +69,7 @@ bool Application::initialize() {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     glfwWindowHint(GLFW_DEPTH_BITS, 24);
+    glfwWindowHint(GLFW_SAMPLES, 4);
 
     window_ = glfwCreateWindow(1280, 720, "Geology Viewer", nullptr, nullptr);
     if (window_ == nullptr) {
@@ -87,10 +92,61 @@ bool Application::initialize() {
         std::cerr << "Failed to initialize GLAD.\n";
         return false;
     }
+    glEnable(GL_MULTISAMPLE);
 
     ImGui::CreateContext();
     imguiContextCreated_ = true;
     ImGui::StyleColorsDark();
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_NavEnableKeyboard;
+    io.ConfigWindowsMoveFromTitleBarOnly = true;
+
+    float contentScaleX = 1.0f;
+    float contentScaleY = 1.0f;
+    glfwGetWindowContentScale(window_, &contentScaleX, &contentScaleY);
+    const float dpiScale = std::max(1.0f, std::max(contentScaleX, contentScaleY));
+    const auto loadFallbackFont = [&io, dpiScale]() {
+        ImFontConfig config;
+        config.SizePixels = 17.0f * dpiScale;
+        io.FontDefault = io.Fonts->AddFontDefault(&config);
+        io.FontGlobalScale = 1.0f / dpiScale;
+    };
+    const char* windowsDirectory = std::getenv("WINDIR");
+    const std::filesystem::path fontPath = windowsDirectory != nullptr
+        ? std::filesystem::path(windowsDirectory) / "Fonts" / "segoeui.ttf"
+        : std::filesystem::path();
+    if (!fontPath.empty() && std::filesystem::exists(fontPath)) {
+        const std::string fontFilename = fontPath.u8string();
+        if (io.Fonts->AddFontFromFileTTF(fontFilename.c_str(), 17.0f * dpiScale) != nullptr) {
+            io.FontGlobalScale = 1.0f / dpiScale;
+        } else {
+            std::cerr << "Unable to load the system UI font: " << fontFilename << '\n';
+            loadFallbackFont();
+        }
+    } else {
+        std::cerr << "Segoe UI was not found; using Dear ImGui's default font.\n";
+        loadFallbackFont();
+    }
+
+    ImGuiStyle& style = ImGui::GetStyle();
+    style.WindowRounding = 6.0f;
+    style.ChildRounding = 5.0f;
+    style.FrameRounding = 5.0f;
+    style.GrabRounding = 5.0f;
+    style.ScrollbarRounding = 6.0f;
+    style.WindowPadding = ImVec2(14.0f, 12.0f);
+    style.FramePadding = ImVec2(10.0f, 6.0f);
+    style.ItemSpacing = ImVec2(10.0f, 8.0f);
+    const ImVec4 accent(0.20f, 0.52f, 0.76f, 1.0f);
+    style.Colors[ImGuiCol_Button] = ImVec4(accent.x, accent.y, accent.z, 0.70f);
+    style.Colors[ImGuiCol_ButtonHovered] = ImVec4(accent.x, accent.y, accent.z, 0.88f);
+    style.Colors[ImGuiCol_ButtonActive] = accent;
+    style.Colors[ImGuiCol_CheckMark] = accent;
+    style.Colors[ImGuiCol_SliderGrab] = ImVec4(accent.x, accent.y, accent.z, 0.82f);
+    style.Colors[ImGuiCol_SliderGrabActive] = accent;
+    style.Colors[ImGuiCol_Header] = ImVec4(accent.x, accent.y, accent.z, 0.38f);
+    style.Colors[ImGuiCol_HeaderHovered] = ImVec4(accent.x, accent.y, accent.z, 0.58f);
+    style.Colors[ImGuiCol_HeaderActive] = ImVec4(accent.x, accent.y, accent.z, 0.78f);
 
     imguiGlfwInitialized_ = ImGui_ImplGlfw_InitForOpenGL(window_, true);
     if (!imguiGlfwInitialized_) {

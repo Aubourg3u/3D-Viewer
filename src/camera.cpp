@@ -22,7 +22,7 @@ void OrbitCamera::orbit(float deltaX, float deltaY) {
 
 void OrbitCamera::zoom(float wheelDelta) {
     constexpr float sensitivity = 0.12f;
-    constexpr float minimumRadius = 1.15f;
+    constexpr float minimumRadius = 0.35f;
     constexpr float maximumRadius = 80.0f;
 
     radius_ = std::clamp(
@@ -43,6 +43,10 @@ glm::mat4 OrbitCamera::viewMatrix() const {
         glm::vec3(0.0f),
         glm::vec3(0.0f, 1.0f, 0.0f)
     );
+}
+
+float OrbitCamera::distance() const noexcept {
+    return radius_;
 }
 
 }
