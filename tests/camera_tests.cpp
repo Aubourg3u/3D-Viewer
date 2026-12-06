@@ -19,6 +19,26 @@ float cameraRadius(const viewer::OrbitCamera& camera) {
     return glm::length(glm::vec3(cameraTransform[3]));
 }
 
+bool matricesDiffer(const glm::mat4& left, const glm::mat4& right) {
+    for (int column = 0; column < 4; ++column) {
+        for (int row = 0; row < 4; ++row) {
+            if (std::abs(left[column][row] - right[column][row]) > 0.0001f) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void testOrbitChangesView() {
+    viewer::OrbitCamera camera;
+    const glm::mat4 initialView = camera.viewMatrix();
+
+    camera.orbit(120.0f, -45.0f);
+    require(matricesDiffer(initialView, camera.viewMatrix()),
+        "Mouse orbit did not change the camera view.");
+}
+
 void testWheelDirectionAndBounds() {
     viewer::OrbitCamera camera;
     const float initialRadius = cameraRadius(camera);
@@ -38,11 +58,25 @@ void testWheelDirectionAndBounds() {
     require(cameraRadius(camera) <= 80.001f, "Zoom exceeded the maximum camera distance.");
 }
 
+void testOrbitPitchRemainsBounded() {
+    viewer::OrbitCamera camera;
+    camera.orbit(0.0f, 100000.0f);
+    const glm::mat4 view = camera.viewMatrix();
+
+    for (int column = 0; column < 4; ++column) {
+        for (int row = 0; row < 4; ++row) {
+            require(std::isfinite(view[column][row]), "Camera view became non-finite after a large orbit.");
+        }
+    }
+}
+
 }
 
 int main() {
     try {
+        testOrbitChangesView();
         testWheelDirectionAndBounds();
+        testOrbitPitchRemainsBounded();
     } catch (const std::exception& error) {
         std::cerr << "Camera test failed: " << error.what() << '\n';
         return 1;

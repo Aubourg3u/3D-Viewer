@@ -5,6 +5,7 @@
 #include <chrono>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -143,6 +144,40 @@ void testInvalidConnectivity() {
     require(rejected, "Out-of-range cell connectivity was not rejected.");
 }
 
+void testRejectInvalidModelData() {
+    GeologicalModel nonFiniteCoordinate = sampleModel();
+    nonFiniteCoordinate.meshes[0].vertices[0].x =
+        std::numeric_limits<double>::quiet_NaN();
+
+    bool rejectedNonFiniteCoordinate = false;
+    try {
+        validateModel(nonFiniteCoordinate);
+    } catch (const std::invalid_argument&) {
+        rejectedNonFiniteCoordinate = true;
+    }
+    require(rejectedNonFiniteCoordinate, "Non-finite mesh coordinates were not rejected.");
+
+    GeologicalModel repeatedVertex = sampleModel();
+    repeatedVertex.meshes[0].cells[0].vertexIndices = {0, 0, 2};
+    bool rejectedRepeatedVertex = false;
+    try {
+        validateModel(repeatedVertex);
+    } catch (const std::invalid_argument&) {
+        rejectedRepeatedVertex = true;
+    }
+    require(rejectedRepeatedVertex, "Cells with repeated vertices were not rejected.");
+
+    GeologicalModel repeatedRegionCell = sampleModel();
+    repeatedRegionCell.meshes[0].regions[0].cellIndices = {2, 2};
+    bool rejectedRepeatedRegionCell = false;
+    try {
+        validateModel(repeatedRegionCell);
+    } catch (const std::invalid_argument&) {
+        rejectedRepeatedRegionCell = true;
+    }
+    require(rejectedRepeatedRegionCell, "Regions with repeated cells were not rejected.");
+}
+
 void testUnsupportedVersion(const std::filesystem::path& path) {
     sqlite3* database = nullptr;
     require(sqlite3_open(path.u8string().c_str(), &database) == SQLITE_OK,
@@ -167,6 +202,7 @@ int main() {
         TemporaryFile temporaryFile;
         testRoundTrip(temporaryFile.path());
         testInvalidConnectivity();
+        testRejectInvalidModelData();
         testUnsupportedVersion(temporaryFile.path());
     } catch (const std::exception& error) {
         std::cerr << "Model file test failed: " << error.what() << '\n';
