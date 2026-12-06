@@ -5,6 +5,7 @@
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
+#include <nfd.h>
 
 #include <iostream>
 
@@ -42,7 +43,9 @@ int Application::run() {
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
-        mainMenu_.draw(static_cast<float>(glfwGetTime()));
+        if (mainMenu_.draw(static_cast<float>(glfwGetTime()))) {
+            glfwSetWindowShouldClose(window_, GLFW_TRUE);
+        }
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         glfwSwapBuffers(window_);
@@ -71,6 +74,14 @@ bool Application::initialize() {
 
     glfwMakeContextCurrent(window_);
     glfwSwapInterval(1);
+
+    if (NFD_Init() != NFD_OKAY) {
+        const char* error = NFD_GetError();
+        std::cerr << "Failed to initialize the native file dialog: "
+                  << (error != nullptr ? error : "unknown error") << '\n';
+        return false;
+    }
+    nfdInitialized_ = true;
 
     if (!gladLoadGL(glfwGetProcAddress)) {
         std::cerr << "Failed to initialize GLAD.\n";
@@ -114,6 +125,10 @@ void Application::shutdown() noexcept {
     if (imguiContextCreated_) {
         ImGui::DestroyContext();
         imguiContextCreated_ = false;
+    }
+    if (nfdInitialized_) {
+        NFD_Quit();
+        nfdInitialized_ = false;
     }
     if (window_ != nullptr) {
         glfwDestroyWindow(window_);

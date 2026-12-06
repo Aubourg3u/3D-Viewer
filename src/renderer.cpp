@@ -1,10 +1,17 @@
 #include "viewer/renderer.hpp"
 
+#include "viewer/geology/model.hpp"
+
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <limits>
+#include <map>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace viewer {
@@ -36,6 +43,91 @@ struct Vertex {
     float position[3];
     float color[3];
 };
+
+struct RenderFace {
+    std::vector<std::uint64_t> vertexIndices;
+    glm::vec3 color;
+};
+
+struct VolumeFace {
+    std::vector<std::uint64_t> vertexIndices;
+    glm::vec3 color;
+    std::size_t occurrenceCount = 0;
+};
+
+glm::vec3 regionColor(std::size_t index) {
+    static const glm::vec3 palette[] = {
+        {0.95f, 0.39f, 0.31f},
+        {0.30f, 0.70f, 0.47f},
+        {0.31f, 0.55f, 0.91f},
+        {0.93f, 0.72f, 0.31f},
+        {0.69f, 0.43f, 0.83f},
+        {0.25f, 0.75f, 0.78f},
+        {0.90f, 0.48f, 0.68f},
+        {0.66f, 0.72f, 0.33f}
+    };
+    return palette[index % (sizeof(palette) / sizeof(palette[0]))];
+}
+
+std::vector<std::vector<std::size_t>> volumeCellFaces(geology::CellType type) {
+    using Face = std::vector<std::size_t>;
+    switch (type) {
+    case geology::CellType::Tetrahedron:
+        return {Face{0, 2, 1}, Face{0, 1, 3}, Face{1, 2, 3}, Face{2, 0, 3}};
+    case geology::CellType::Hexahedron:
+        return {
+            Face{0, 3, 2, 1}, Face{4, 5, 6, 7},
+            Face{0, 1, 5, 4}, Face{1, 2, 6, 5},
+            Face{2, 3, 7, 6}, Face{3, 0, 4, 7}
+        };
+    case geology::CellType::Wedge:
+        return {
+            Face{0, 2, 1}, Face{3, 4, 5}, Face{0, 1, 4, 3},
+            Face{1, 2, 5, 4}, Face{2, 0, 3, 5}
+        };
+    case geology::CellType::Pyramid:
+        return {
+            Face{0, 3, 2, 1}, Face{0, 1, 4}, Face{1, 2, 4},
+            Face{2, 3, 4}, Face{3, 0, 4}
+        };
+    default:
+        return {};
+    }
+}
+
+void appendRenderFace(
+    std::vector<Vertex>& vertices,
+    std::vector<GLuint>& indices,
+    const RenderFace& face,
+    const std::vector<geology::Vertex>& sourceVertices,
+    const glm::dvec3& center,
+    double boundingRadius) {
+    if (face.vertexIndices.size() < 3) {
+        return;
+    }
+
+    for (std::size_t triangle = 1; triangle + 1 < face.vertexIndices.size(); ++triangle) {
+        const std::uint64_t triangleIndices[] = {
+            face.vertexIndices[0],
+            face.vertexIndices[triangle],
+            face.vertexIndices[triangle + 1]
+        };
+        for (const std::uint64_t sourceIndex : triangleIndices) {
+            const geology::Vertex& source = sourceVertices[static_cast<std::size_t>(sourceIndex)];
+            const glm::dvec3 normalized = boundingRadius > 0.0
+                ? (glm::dvec3(source.x, source.y, source.z) * 0.5 - center * 0.5) /
+                    boundingRadius * 0.9
+                : glm::dvec3(0.0);
+            vertices.push_back({
+                {static_cast<float>(normalized.x),
+                 static_cast<float>(normalized.y),
+                 static_cast<float>(normalized.z)},
+                {face.color.r, face.color.g, face.color.b}
+            });
+            indices.push_back(static_cast<GLuint>(indices.size()));
+        }
+    }
+}
 
 GLuint compileShader(GLenum type, const char* source) {
     const GLuint shader = glCreateShader(type);
@@ -143,6 +235,8 @@ void Renderer::initialize() {
     glEnableVertexAttribArray(1);
     glBindVertexArray(0);
 
+    indexCount_ = static_cast<GLsizei>(sizeof(indices) / sizeof(indices[0]));
+
     GLint maxSamples = 0;
     glGetIntegerv(GL_MAX_SAMPLES, &maxSamples);
     sampleCount_ = maxSamples >= 4 ? 4 : (maxSamples >= 2 ? 2 : 1);
@@ -154,6 +248,116 @@ void Renderer::initialize() {
         glGenRenderbuffers(1, &multisampleColorBuffer_);
     }
     glGenRenderbuffers(1, &depthBuffer_);
+}
+
+void Renderer::loadModel(const geology::GeologicalModel& model) {
+    geology::validateModel(model);
+
+    glm::dvec3 minimum(std::numeric_limits<double>::max());
+    glm::dvec3 maximum(std::numeric_limits<double>::lowest());
+    bool hasVertices = false;
+    for (const geology::Mesh& mesh : model.meshes) {
+        for (const geology::Vertex& vertex : mesh.vertices) {
+            minimum = glm::min(minimum, glm::dvec3(vertex.x, vertex.y, vertex.z));
+            maximum = glm::max(maximum, glm::dvec3(vertex.x, vertex.y, vertex.z));
+            hasVertices = true;
+        }
+    }
+
+    const glm::dvec3 center = hasVertices
+        ? minimum * 0.5 + maximum * 0.5
+        : glm::dvec3(0.0);
+    const glm::dvec3 halfExtent = hasVertices
+        ? maximum * 0.5 - minimum * 0.5
+        : glm::dvec3(0.0);
+    const double boundingRadius = std::hypot(halfExtent.x, halfExtent.y, halfExtent.z);
+    std::vector<Vertex> vertices;
+    std::vector<GLuint> indices;
+    for (const geology::Mesh& mesh : model.meshes) {
+        std::vector<glm::vec3> cellColors(mesh.cells.size(), glm::vec3(0.68f, 0.76f, 0.84f));
+        std::vector<bool> hasRegionColor(mesh.cells.size(), false);
+        for (std::size_t regionIndex = 0; regionIndex < mesh.regions.size(); ++regionIndex) {
+            const glm::vec3 color = regionColor(regionIndex);
+            for (const std::uint64_t cellIndex : mesh.regions[regionIndex].cellIndices) {
+                const std::size_t index = static_cast<std::size_t>(cellIndex);
+                if (!hasRegionColor[index]) {
+                    cellColors[index] = color;
+                    hasRegionColor[index] = true;
+                }
+            }
+        }
+
+        std::vector<RenderFace> surfaceFaces;
+        std::map<std::vector<std::uint64_t>, VolumeFace> volumeFaces;
+        for (std::size_t cellIndex = 0; cellIndex < mesh.cells.size(); ++cellIndex) {
+            const geology::Cell& cell = mesh.cells[cellIndex];
+            const glm::vec3 color = cellColors[cellIndex];
+            if (cell.type == geology::CellType::Triangle ||
+                cell.type == geology::CellType::Quadrilateral) {
+                surfaceFaces.push_back({cell.vertexIndices, color});
+                continue;
+            }
+
+            for (const std::vector<std::size_t>& localFace : volumeCellFaces(cell.type)) {
+                std::vector<std::uint64_t> faceIndices;
+                faceIndices.reserve(localFace.size());
+                for (const std::size_t localIndex : localFace) {
+                    faceIndices.push_back(cell.vertexIndices[localIndex]);
+                }
+                std::vector<std::uint64_t> key = faceIndices;
+                std::sort(key.begin(), key.end());
+                auto& boundaryFace = volumeFaces[key];
+                if (boundaryFace.occurrenceCount == 0) {
+                    boundaryFace.vertexIndices = std::move(faceIndices);
+                    boundaryFace.color = color;
+                }
+                ++boundaryFace.occurrenceCount;
+            }
+        }
+
+        for (const RenderFace& face : surfaceFaces) {
+            appendRenderFace(vertices, indices, face, mesh.vertices, center, boundingRadius);
+        }
+        for (const auto& entry : volumeFaces) {
+            if (entry.second.occurrenceCount == 1) {
+                appendRenderFace(
+                    vertices,
+                    indices,
+                    {entry.second.vertexIndices, entry.second.color},
+                    mesh.vertices,
+                    center,
+                    boundingRadius
+                );
+            }
+        }
+    }
+
+    const std::size_t maxBufferSize =
+        static_cast<std::size_t>(std::numeric_limits<GLsizeiptr>::max());
+    if (indices.size() > static_cast<std::size_t>(std::numeric_limits<GLsizei>::max()) ||
+        vertices.size() > static_cast<std::size_t>(std::numeric_limits<GLuint>::max()) ||
+        vertices.size() > maxBufferSize / sizeof(Vertex) ||
+        indices.size() > maxBufferSize / sizeof(GLuint)) {
+        throw std::length_error("The model is too large to upload to the renderer.");
+    }
+
+    glBindVertexArray(vertexArray_);
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer_);
+    glBufferData(
+        GL_ARRAY_BUFFER,
+        static_cast<GLsizeiptr>(vertices.size() * sizeof(Vertex)),
+        vertices.empty() ? nullptr : vertices.data(),
+        GL_DYNAMIC_DRAW
+    );
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer_);
+    glBufferData(
+        GL_ELEMENT_ARRAY_BUFFER,
+        static_cast<GLsizeiptr>(indices.size() * sizeof(GLuint)),
+        indices.empty() ? nullptr : indices.data(),
+        GL_DYNAMIC_DRAW
+    );
+    glBindVertexArray(0);
+    indexCount_ = static_cast<GLsizei>(indices.size());
 }
 
 void Renderer::render(const glm::mat4& view, int width, int height, float time) {
@@ -184,7 +388,9 @@ void Renderer::render(const glm::mat4& view, int width, int height, float time) 
     glUniformMatrix4fv(mvpLocation_, 1, GL_FALSE, &mvp[0][0]);
     glUniform1f(brightnessLocation_, 0.85f + 0.15f * std::sin(time));
     glBindVertexArray(vertexArray_);
-    glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_INT, nullptr);
+    if (indexCount_ > 0) {
+        glDrawElements(GL_TRIANGLES, indexCount_, GL_UNSIGNED_INT, nullptr);
+    }
     glBindVertexArray(0);
 
     if (sampleCount_ > 1) {

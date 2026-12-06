@@ -1,0 +1,53 @@
+#include "viewer/camera.hpp"
+
+#include <glm/gtc/matrix_inverse.hpp>
+
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+
+void require(bool condition, const char* message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+float cameraRadius(const viewer::OrbitCamera& camera) {
+    const glm::mat4 cameraTransform = glm::inverse(camera.viewMatrix());
+    return glm::length(glm::vec3(cameraTransform[3]));
+}
+
+void testWheelDirectionAndBounds() {
+    viewer::OrbitCamera camera;
+    const float initialRadius = cameraRadius(camera);
+
+    camera.zoom(1.0f);
+    const float zoomedInRadius = cameraRadius(camera);
+    require(zoomedInRadius < initialRadius, "Positive wheel input did not zoom in.");
+
+    camera.zoom(-1.0f);
+    require(std::abs(cameraRadius(camera) - initialRadius) < 0.001f,
+        "Negative wheel input did not zoom out.");
+
+    camera.zoom(10000.0f);
+    require(cameraRadius(camera) >= 1.149f, "Zoom crossed the minimum camera distance.");
+
+    camera.zoom(-10000.0f);
+    require(cameraRadius(camera) <= 80.001f, "Zoom exceeded the maximum camera distance.");
+}
+
+}
+
+int main() {
+    try {
+        testWheelDirectionAndBounds();
+    } catch (const std::exception& error) {
+        std::cerr << "Camera test failed: " << error.what() << '\n';
+        return 1;
+    }
+
+    std::cout << "Camera tests passed.\n";
+    return 0;
+}

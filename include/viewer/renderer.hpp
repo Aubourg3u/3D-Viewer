@@ -3,11 +3,16 @@
 #include <glad/gl.h>
 #include <glm/glm.hpp>
 
+namespace viewer::geology {
+struct GeologicalModel;
+}
+
 namespace viewer {
 
 class Renderer {
 public:
     void initialize();
+    void loadModel(const geology::GeologicalModel& model);
     void render(const glm::mat4& view, int width, int height, float time);
     void shutdown() noexcept;
 
@@ -28,6 +33,7 @@ private:
     GLint mvpLocation_ = -1;
     GLint brightnessLocation_ = -1;
     GLsizei sampleCount_ = 1;
+    GLsizei indexCount_ = 36;
     int framebufferWidth_ = 0;
     int framebufferHeight_ = 0;
 };
