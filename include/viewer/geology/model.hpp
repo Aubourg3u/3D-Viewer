@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -27,6 +28,26 @@ struct Vertex {
     double z = 0.0;
 };
 
+using PointDataValue = std::variant<std::int64_t, double>;
+
+enum class PointDataKind : std::uint8_t {
+    Scalar,
+    Vector,
+    Normal,
+    Tensor,
+    TextureCoordinate,
+    Color,
+    Field,
+    GlobalIds
+};
+
+struct PointDataArray {
+    std::string name;
+    std::size_t componentCount = 1;
+    std::vector<PointDataValue> values;
+    PointDataKind kind = PointDataKind::Scalar;
+};
+
 struct Cell {
     CellType type = CellType::Triangle;
     std::vector<std::uint64_t> vertexIndices;
@@ -41,6 +62,7 @@ struct Region {
 struct Mesh {
     std::string name;
     std::vector<Vertex> vertices;
+    std::vector<PointDataArray> pointDataArrays;
     std::vector<Cell> cells;
     std::vector<Region> regions;
     Properties properties;

@@ -3,6 +3,7 @@
 #include <sqlite3.h>
 
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <set>
 #include <stdexcept>
@@ -12,8 +13,10 @@
 namespace viewer::geology {
 namespace {
 
+static_assert(sizeof(double) == sizeof(std::uint64_t), "Point data storage requires 64-bit doubles.");
+
 constexpr int kApplicationId = 0x5647454F;
-constexpr int kSchemaVersion = 1;
+constexpr int kSchemaVersion = 2;
 
 std::runtime_error databaseError(sqlite3* database, const std::string& operation) {
     return std::runtime_error(operation + ": " + sqlite3_errmsg(database));
@@ -372,12 +375,71 @@ std::vector<std::uint64_t> decodeConnectivity(const std::vector<unsigned char>& 
     return indices;
 }
 
+std::vector<unsigned char> encodePointDataValues(const PointDataArray& array) {
+    if (array.values.size() >
+        static_cast<std::size_t>(std::numeric_limits<int>::max()) / sizeof(std::uint64_t)) {
+        throw std::runtime_error("Point data values exceed SQLite's maximum blob size.");
+    }
+
+    std::vector<unsigned char> bytes;
+    bytes.reserve(array.values.size() * sizeof(std::uint64_t));
+    for (const PointDataValue& value : array.values) {
+        std::uint64_t bits = 0;
+        if (const auto* integer = std::get_if<std::int64_t>(&value)) {
+            std::memcpy(&bits, integer, sizeof(bits));
+        } else {
+            const double number = std::get<double>(value);
+            std::memcpy(&bits, &number, sizeof(bits));
+        }
+        for (unsigned int shift = 0; shift < 64; shift += 8) {
+            bytes.push_back(static_cast<unsigned char>((bits >> shift) & 0xFF));
+        }
+    }
+    return bytes;
+}
+
+std::vector<PointDataValue> decodePointDataValues(
+    const std::vector<unsigned char>& bytes,
+    bool integerValues,
+    std::size_t vertexCount,
+    std::size_t componentCount) {
+    if (componentCount == 0 ||
+        (vertexCount != 0 &&
+            componentCount > std::numeric_limits<std::size_t>::max() / vertexCount)) {
+        throw std::runtime_error("VGEO file contains an invalid point data component count.");
+    }
+    const std::size_t valueCount = vertexCount * componentCount;
+    if (valueCount > std::numeric_limits<std::size_t>::max() / sizeof(std::uint64_t) ||
+        bytes.size() != valueCount * sizeof(std::uint64_t)) {
+        throw std::runtime_error("VGEO file contains malformed point data values.");
+    }
+
+    std::vector<PointDataValue> values;
+    values.reserve(valueCount);
+    for (std::size_t offset = 0; offset < bytes.size(); offset += sizeof(std::uint64_t)) {
+        std::uint64_t bits = 0;
+        for (unsigned int byte = 0; byte < sizeof(std::uint64_t); ++byte) {
+            bits |= static_cast<std::uint64_t>(bytes[offset + byte]) << (byte * 8);
+        }
+        if (integerValues) {
+            std::int64_t value = 0;
+            std::memcpy(&value, &bits, sizeof(value));
+            values.emplace_back(value);
+        } else {
+            double value = 0.0;
+            std::memcpy(&value, &bits, sizeof(value));
+            values.emplace_back(value);
+        }
+    }
+    return values;
+}
+
 bool isValidCellType(int type) {
     return type >= static_cast<int>(CellType::Triangle) &&
         type <= static_cast<int>(CellType::Pyramid);
 }
 
-void verifyFile(Database& database, bool allowNewFile) {
+int verifyFile(Database& database, bool allowNewFile) {
     int applicationId = 0;
     {
         Statement identity(database, "PRAGMA application_id");
@@ -396,14 +458,15 @@ void verifyFile(Database& database, bool allowNewFile) {
         schemaVersion = version.columnInt(0);
     }
 
-    if (applicationId == kApplicationId && schemaVersion == kSchemaVersion) {
-        return;
+    if (applicationId == kApplicationId && schemaVersion >= 1 &&
+        schemaVersion <= kSchemaVersion) {
+        return schemaVersion;
     }
     if (allowNewFile && applicationId == 0 && schemaVersion == 0) {
         Statement tables(database,
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'");
         if (tables.next() && tables.columnInt64(0) == 0) {
-            return;
+            return 0;
         }
     }
     if (applicationId != kApplicationId) {
@@ -460,6 +523,18 @@ void createSchema(Database& database) {
             y REAL NOT NULL,
             z REAL NOT NULL,
             PRIMARY KEY (mesh_id, vertex_id),
+            FOREIGN KEY (mesh_id) REFERENCES meshes(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS point_data_arrays (
+            mesh_id INTEGER NOT NULL,
+            array_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            component_count INTEGER NOT NULL CHECK (component_count > 0),
+            value_type INTEGER NOT NULL CHECK (value_type IN (0, 1)),
+            array_kind INTEGER NOT NULL CHECK (array_kind BETWEEN 0 AND 7),
+            data_blob BLOB NOT NULL,
+            PRIMARY KEY (mesh_id, array_id),
+            UNIQUE (mesh_id, name),
             FOREIGN KEY (mesh_id) REFERENCES meshes(id) ON DELETE CASCADE
         );
         CREATE TABLE IF NOT EXISTS cells (
@@ -542,6 +617,33 @@ void validateModel(const GeologicalModel& model) {
                 throw std::invalid_argument("Mesh coordinates must be finite.");
             }
         }
+        std::set<std::string> pointDataNames;
+        for (const PointDataArray& array : mesh.pointDataArrays) {
+            if (array.name.empty() || array.name.find('\0') != std::string::npos ||
+                !pointDataNames.insert(array.name).second) {
+                throw std::invalid_argument("Point data arrays must have unique, valid names.");
+            }
+            if (array.componentCount == 0 ||
+                array.componentCount > std::numeric_limits<std::size_t>::max() / mesh.vertices.size() ||
+                array.values.size() != array.componentCount * mesh.vertices.size()) {
+                throw std::invalid_argument("Point data array values do not match the mesh vertices.");
+            }
+            if (static_cast<std::uint8_t>(array.kind) >
+                static_cast<std::uint8_t>(PointDataKind::GlobalIds)) {
+                throw std::invalid_argument("Point data array has an unsupported kind.");
+            }
+            const bool integerValues = std::holds_alternative<std::int64_t>(array.values.front());
+            for (const PointDataValue& value : array.values) {
+                if (std::holds_alternative<std::int64_t>(value) != integerValues) {
+                    throw std::invalid_argument("Point data arrays cannot mix integer and real values.");
+                }
+                if (const auto* number = std::get_if<double>(&value)) {
+                    if (!std::isfinite(*number)) {
+                        throw std::invalid_argument("Point data arrays cannot contain non-finite values.");
+                    }
+                }
+            }
+        }
         for (const Cell& cell : mesh.cells) {
             const int arity = cellArity(cell.type);
             if (arity == 0 || cell.vertexIndices.size() != static_cast<std::size_t>(arity)) {
@@ -592,7 +694,7 @@ void ModelFile::save(const std::filesystem::path& path, const GeologicalModel& m
     Transaction transaction(database);
     createSchema(database);
     database.execute("PRAGMA application_id = 0x5647454F");
-    database.execute("PRAGMA user_version = 1");
+    database.execute("PRAGMA user_version = 2");
     database.execute("DELETE FROM meshes");
     database.execute("DELETE FROM model_properties");
     database.execute("DELETE FROM model");
@@ -630,6 +732,25 @@ void ModelFile::save(const std::filesystem::path& path, const GeologicalModel& m
             vertexStatement.bindDouble(4, vertex.y);
             vertexStatement.bindDouble(5, vertex.z);
             vertexStatement.execute();
+        }
+
+        Statement pointDataStatement(database,
+            "INSERT INTO point_data_arrays "
+            "(mesh_id, array_id, name, component_count, value_type, array_kind, data_blob) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)");
+        for (std::size_t arrayIndex = 0; arrayIndex < mesh.pointDataArrays.size(); ++arrayIndex) {
+            const PointDataArray& array = mesh.pointDataArrays[arrayIndex];
+            pointDataStatement.bindInt64(1, meshId);
+            bindIndex(pointDataStatement, 2, arrayIndex);
+            pointDataStatement.bindText(3, array.name);
+            bindIndex(pointDataStatement, 4, array.componentCount);
+            pointDataStatement.bindInt(
+                5,
+                std::holds_alternative<std::int64_t>(array.values.front()) ? 0 : 1
+            );
+            pointDataStatement.bindInt(6, static_cast<int>(array.kind));
+            pointDataStatement.bindBlob(7, encodePointDataValues(array));
+            pointDataStatement.execute();
         }
 
         Statement cellStatement(database,
@@ -680,7 +801,7 @@ GeologicalModel ModelFile::load(const std::filesystem::path& path) {
     Database database(path, SQLITE_OPEN_READONLY);
     database.execute("PRAGMA foreign_keys = ON");
     database.execute("PRAGMA query_only = ON");
-    verifyFile(database, false);
+    const int schemaVersion = verifyFile(database, false);
 
     GeologicalModel model;
     {
@@ -721,6 +842,46 @@ GeologicalModel ModelFile::load(const std::filesystem::path& path) {
                 }
                 mesh.vertices.push_back({vertices.columnDouble(1), vertices.columnDouble(2),
                     vertices.columnDouble(3)});
+            }
+        }
+
+        if (schemaVersion >= 2) {
+            Statement arrays(database,
+                "SELECT array_id, name, component_count, value_type, array_kind, data_blob "
+                "FROM point_data_arrays WHERE mesh_id = ? ORDER BY array_id");
+            arrays.bindInt64(1, meshId);
+            while (arrays.next()) {
+                const std::int64_t arrayId = arrays.columnInt64(0);
+                if (arrayId < 0 ||
+                    static_cast<std::uint64_t>(arrayId) != mesh.pointDataArrays.size()) {
+                    throw std::runtime_error("VGEO file contains invalid point data array ordering.");
+                }
+                const std::int64_t componentCount = arrays.columnInt64(2);
+                if (componentCount <= 0 ||
+                    static_cast<std::uint64_t>(componentCount) >
+                        std::numeric_limits<std::size_t>::max()) {
+                    throw std::runtime_error("VGEO file contains an invalid point data component count.");
+                }
+                const int valueType = arrays.columnInt(3);
+                if (valueType != 0 && valueType != 1) {
+                    throw std::runtime_error("VGEO file contains an unsupported point data value type.");
+                }
+                const int arrayKind = arrays.columnInt(4);
+                if (arrayKind < static_cast<int>(PointDataKind::Scalar) ||
+                    arrayKind > static_cast<int>(PointDataKind::GlobalIds)) {
+                    throw std::runtime_error("VGEO file contains an unsupported point data array kind.");
+                }
+                PointDataArray array;
+                array.name = arrays.columnText(1);
+                array.componentCount = static_cast<std::size_t>(componentCount);
+                array.kind = static_cast<PointDataKind>(arrayKind);
+                array.values = decodePointDataValues(
+                    arrays.columnBlob(5),
+                    valueType == 0,
+                    mesh.vertices.size(),
+                    array.componentCount
+                );
+                mesh.pointDataArrays.push_back(std::move(array));
             }
         }
 

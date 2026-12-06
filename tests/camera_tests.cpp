@@ -52,7 +52,9 @@ void testWheelDirectionAndBounds() {
         "Negative wheel input did not zoom out.");
 
     camera.zoom(10000.0f);
-    require(cameraRadius(camera) >= 1.149f, "Zoom crossed the minimum camera distance.");
+    const float minimumRadius = cameraRadius(camera);
+    require(minimumRadius >= 0.349f && minimumRadius <= 0.351f,
+        "Zoom did not reach the configured minimum camera distance.");
 
     camera.zoom(-10000.0f);
     require(cameraRadius(camera) <= 80.001f, "Zoom exceeded the maximum camera distance.");

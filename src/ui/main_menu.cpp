@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <limits>
 #include <memory>
@@ -33,6 +35,26 @@
 namespace viewer {
 namespace {
 
+std::filesystem::path preferencesFilePath() {
+#ifdef _WIN32
+    const wchar_t* roamingDirectory = _wgetenv(L"APPDATA");
+    if (roamingDirectory == nullptr || roamingDirectory[0] == L'\0') {
+        throw std::runtime_error("The APPDATA environment variable is not available.");
+    }
+    return std::filesystem::path(roamingDirectory) / L"GeologyViewer" / L"settings.ini";
+#else
+    const char* configDirectory = std::getenv("XDG_CONFIG_HOME");
+    if (configDirectory != nullptr && configDirectory[0] != '\0') {
+        return std::filesystem::u8path(configDirectory) / "geology-viewer" / "settings.ini";
+    }
+    const char* homeDirectory = std::getenv("HOME");
+    if (homeDirectory == nullptr || homeDirectory[0] == '\0') {
+        throw std::runtime_error("No user configuration directory is available.");
+    }
+    return std::filesystem::u8path(homeDirectory) / ".config" / "geology-viewer" / "settings.ini";
+#endif
+}
+
 const char* cellTypeName(geology::CellType type) {
     switch (type) {
     case geology::CellType::Triangle:
@@ -47,6 +69,28 @@ const char* cellTypeName(geology::CellType type) {
         return "Wedge";
     case geology::CellType::Pyramid:
         return "Pyramid";
+    }
+    return "Unknown";
+}
+
+const char* pointDataKindName(geology::PointDataKind kind) {
+    switch (kind) {
+    case geology::PointDataKind::Scalar:
+        return "Scalar";
+    case geology::PointDataKind::Vector:
+        return "Vector";
+    case geology::PointDataKind::Normal:
+        return "Normal";
+    case geology::PointDataKind::Tensor:
+        return "Tensor";
+    case geology::PointDataKind::TextureCoordinate:
+        return "Texture coordinate";
+    case geology::PointDataKind::Color:
+        return "Color";
+    case geology::PointDataKind::Field:
+        return "Field";
+    case geology::PointDataKind::GlobalIds:
+        return "Global IDs";
     }
     return "Unknown";
 }
@@ -98,7 +142,14 @@ bool intersectRayTriangle(
 }
 
 MainMenu::MainMenu(Renderer& renderer, OrbitCamera& camera)
-    : renderer_(renderer), camera_(camera) {}
+    : renderer_(renderer), camera_(camera) {
+    try {
+        loadPreferences();
+    } catch (const std::exception& error) {
+        status_ = std::string("Unable to load model folder preference: ") + error.what();
+        statusIsError_ = true;
+    }
+}
 
 bool MainMenu::draw(float time) {
     bool shouldExit = false;
@@ -110,6 +161,9 @@ bool MainMenu::draw(float time) {
             if (ImGui::MenuItem("Convert Mesh...")) {
                 convertMesh();
             }
+            if (ImGui::MenuItem("Set Default Model Folder...")) {
+                chooseModelFolder();
+            }
             ImGui::Separator();
             shouldExit = ImGui::MenuItem("Exit");
             ImGui::EndMenu();
@@ -117,7 +171,10 @@ bool MainMenu::draw(float time) {
         if (ImGui::BeginMenu("View")) {
             ImGui::MenuItem("Region Explorer", nullptr, &showRegionExplorer_);
             ImGui::MenuItem("3D View", nullptr, &showViewer_);
+            ImGui::MenuItem("All cell edges (X-ray)", nullptr, &showAllCellEdges_);
+            ImGui::BeginDisabled(showAllCellEdges_);
             ImGui::MenuItem("Crease edges", nullptr, &showCreaseEdges_);
+            ImGui::EndDisabled();
             ImGui::MenuItem("Object outline", nullptr, &showObjectOutline_);
             ImGui::EndMenu();
         }
@@ -258,6 +315,63 @@ void MainMenu::drawRegionExplorer() {
                 }
                 ImGui::PopID();
             }
+            if (!mesh.pointDataArrays.empty() && ImGui::TreeNode("Point data")) {
+                for (std::size_t arrayIndex = 0; arrayIndex < mesh.pointDataArrays.size(); ++arrayIndex) {
+                    const geology::PointDataArray& array = mesh.pointDataArrays[arrayIndex];
+                    ImGui::PushID(static_cast<int>(arrayIndex));
+                    if (ImGui::TreeNode(array.name.c_str())) {
+                        ImGui::TextDisabled(
+                            "%s | %zu points | %zu component(s)",
+                            pointDataKindName(array.kind),
+                            mesh.vertices.size(),
+                            array.componentCount
+                        );
+                        for (std::size_t component = 0; component < array.componentCount; ++component) {
+                            const std::size_t firstValueIndex = component;
+                            if (std::holds_alternative<std::int64_t>(array.values[firstValueIndex])) {
+                                std::int64_t minimum = std::get<std::int64_t>(array.values[firstValueIndex]);
+                                std::int64_t maximum = minimum;
+                                for (std::size_t vertexIndex = 1;
+                                     vertexIndex < mesh.vertices.size();
+                                     ++vertexIndex) {
+                                    const std::int64_t value = std::get<std::int64_t>(
+                                        array.values[vertexIndex * array.componentCount + component]
+                                    );
+                                    minimum = std::min(minimum, value);
+                                    maximum = std::max(maximum, value);
+                                }
+                                ImGui::BulletText(
+                                    "Component %zu: %lld to %lld",
+                                    component + 1,
+                                    static_cast<long long>(minimum),
+                                    static_cast<long long>(maximum)
+                                );
+                            } else {
+                                double minimum = std::get<double>(array.values[firstValueIndex]);
+                                double maximum = minimum;
+                                for (std::size_t vertexIndex = 1;
+                                     vertexIndex < mesh.vertices.size();
+                                     ++vertexIndex) {
+                                    const double value = std::get<double>(
+                                        array.values[vertexIndex * array.componentCount + component]
+                                    );
+                                    minimum = std::min(minimum, value);
+                                    maximum = std::max(maximum, value);
+                                }
+                                ImGui::BulletText(
+                                    "Component %zu: %.6g to %.6g",
+                                    component + 1,
+                                    minimum,
+                                    maximum
+                                );
+                            }
+                        }
+                        ImGui::TreePop();
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::TreePop();
+            }
             ImGui::TreePop();
         }
         ImGui::PopID();
@@ -378,7 +492,15 @@ void MainMenu::drawViewer(float time) {
     }
 
     const glm::mat4 view = camera_.viewMatrix();
-    renderer_.render(view, width, height, time, showCreaseEdges_, showObjectOutline_);
+    renderer_.render(
+        view,
+        width,
+        height,
+        time,
+        showCreaseEdges_,
+        showObjectOutline_,
+        showAllCellEdges_
+    );
     const ImTextureID texture = (ImTextureID)(intptr_t)renderer_.colorTexture();
     ImGui::Image(texture, available,
         ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
@@ -486,7 +608,7 @@ void MainMenu::updateMouseWorldPosition(
     const glm::mat4 projection = glm::perspective(
         glm::radians(45.0f),
         static_cast<float>(framebufferWidth) / static_cast<float>(framebufferHeight),
-        0.1f,
+        0.01f,
         100.0f
     );
     const glm::mat4 inverseViewProjection = glm::inverse(projection * view);
@@ -584,10 +706,128 @@ void MainMenu::updateMouseWorldPosition(
     }
 }
 
+void MainMenu::loadPreferences() {
+    defaultModelDirectory_ = std::filesystem::current_path();
+    const std::filesystem::path settingsPath = preferencesFilePath();
+    std::error_code filesystemError;
+    const bool settingsExist = std::filesystem::exists(settingsPath, filesystemError);
+    if (filesystemError) {
+        throw std::filesystem::filesystem_error(
+            "Unable to check model folder preferences", settingsPath, filesystemError);
+    }
+    if (!settingsExist) {
+        return;
+    }
+
+    std::ifstream settingsFile(settingsPath, std::ios::binary);
+    if (!settingsFile) {
+        throw std::runtime_error("Unable to read model folder preferences.");
+    }
+    std::string savedDirectory;
+    if (!std::getline(settingsFile, savedDirectory)) {
+        throw std::runtime_error("Model folder preferences are empty.");
+    }
+    if (!savedDirectory.empty() && savedDirectory.back() == '\r') {
+        savedDirectory.pop_back();
+    }
+
+    const std::filesystem::path configuredDirectory = std::filesystem::u8path(savedDirectory);
+    filesystemError.clear();
+    if (!std::filesystem::is_directory(configuredDirectory, filesystemError)) {
+        if (filesystemError) {
+            throw std::filesystem::filesystem_error(
+                "Unable to validate the configured model folder",
+                configuredDirectory,
+                filesystemError
+            );
+        }
+        throw std::runtime_error("The configured model folder no longer exists.");
+    }
+    defaultModelDirectory_ = configuredDirectory;
+}
+
+void MainMenu::savePreferences(const std::filesystem::path& modelDirectory) const {
+    const std::filesystem::path settingsPath = preferencesFilePath();
+    std::filesystem::create_directories(settingsPath.parent_path());
+    std::ofstream settingsFile(settingsPath, std::ios::binary | std::ios::trunc);
+    if (!settingsFile) {
+        throw std::runtime_error("Unable to create model folder preferences.");
+    }
+    const std::string utf8Directory = modelDirectory.u8string();
+    settingsFile.write(utf8Directory.data(), static_cast<std::streamsize>(utf8Directory.size()));
+    settingsFile.put('\n');
+    settingsFile.close();
+    if (!settingsFile) {
+        throw std::runtime_error("Unable to save model folder preferences.");
+    }
+}
+
+void MainMenu::chooseModelFolder() {
+    const std::string defaultPath = defaultModelDirectory_.u8string();
+    nfdu8char_t* selectedPath = nullptr;
+    const nfdresult_t result = NFD_PickFolderU8(
+        &selectedPath,
+        defaultPath.empty() ? nullptr : defaultPath.c_str()
+    );
+    if (result == NFD_CANCEL) {
+        return;
+    }
+    if (result == NFD_ERROR) {
+        const char* error = NFD_GetError();
+        status_ = std::string("Folder dialog failed: ") + (error != nullptr ? error : "unknown error");
+        statusIsError_ = true;
+        return;
+    }
+    if (selectedPath == nullptr) {
+        status_ = "Folder dialog returned an empty path.";
+        statusIsError_ = true;
+        return;
+    }
+
+    const auto releasePath = [](nfdu8char_t* path) {
+        if (path != nullptr) {
+            NFD_FreePathU8(path);
+        }
+    };
+    const std::unique_ptr<nfdu8char_t, decltype(releasePath)> selectedPathOwner(selectedPath, releasePath);
+
+    try {
+        const std::filesystem::path selectedDirectory =
+            std::filesystem::u8path(selectedPathOwner.get());
+        std::error_code filesystemError;
+        if (!std::filesystem::is_directory(selectedDirectory, filesystemError)) {
+            if (filesystemError) {
+                throw std::filesystem::filesystem_error(
+                    "Unable to validate the selected model folder",
+                    selectedDirectory,
+                    filesystemError
+                );
+            }
+            throw std::runtime_error("The selected model folder does not exist.");
+        }
+
+        const std::filesystem::path absoluteDirectory =
+            std::filesystem::absolute(selectedDirectory);
+        savePreferences(absoluteDirectory);
+        defaultModelDirectory_ = absoluteDirectory;
+        status_ = "Default model folder: " + absoluteDirectory.u8string();
+        statusIsError_ = false;
+    } catch (const std::exception& error) {
+        status_ = error.what();
+        statusIsError_ = true;
+    }
+}
+
 void MainMenu::openModelFile() {
     const nfdu8filteritem_t filter{"VGEO geological model", "vgeo"};
     nfdu8char_t* selectedPath = nullptr;
-    const nfdresult_t result = NFD_OpenDialogU8(&selectedPath, &filter, 1, nullptr);
+    const std::string defaultPath = defaultModelDirectory_.u8string();
+    const nfdresult_t result = NFD_OpenDialogU8(
+        &selectedPath,
+        &filter,
+        1,
+        defaultPath.empty() ? nullptr : defaultPath.c_str()
+    );
     if (result == NFD_CANCEL) {
         return;
     }
@@ -742,7 +982,13 @@ void MainMenu::drawSceneOverlays(
 void MainMenu::convertMesh() {
     const nfdu8filteritem_t filter{"Mesh files (VTK, OBJ)", "vtk,obj"};
     nfdu8char_t* selectedPath = nullptr;
-    const nfdresult_t result = NFD_OpenDialogU8(&selectedPath, &filter, 1, nullptr);
+    const std::string defaultPath = defaultModelDirectory_.u8string();
+    const nfdresult_t result = NFD_OpenDialogU8(
+        &selectedPath,
+        &filter,
+        1,
+        defaultPath.empty() ? nullptr : defaultPath.c_str()
+    );
     if (result == NFD_CANCEL) {
         return;
     }

@@ -34,7 +34,8 @@ public:
         int height,
         float time,
         bool showCreaseEdges,
-        bool showObjectOutline);
+        bool showObjectOutline,
+        bool showAllCellEdges);
     void shutdown() noexcept;
 
     GLuint colorTexture() const noexcept;
@@ -60,6 +61,8 @@ private:
     GLuint gizmoVertexBuffer_ = 0;
     GLuint edgeVertexArray_ = 0;
     GLuint edgeVertexBuffer_ = 0;
+    GLuint cellEdgeVertexArray_ = 0;
+    GLuint cellEdgeVertexBuffer_ = 0;
     GLuint transparentIndexBuffer_ = 0;
     GLuint framebuffer_ = 0;
     GLuint colorTexture_ = 0;
@@ -83,6 +86,7 @@ private:
     GLsizei indexCount_ = 36;
     GLsizei gridVertexCount_ = 0;
     GLsizei edgeVertexCount_ = 0;
+    GLsizei cellEdgeVertexCount_ = 0;
     GLsizei opaqueIndexCount_ = 0;
     std::vector<TransparentTriangle> transparentTriangles_;
     bool hasTransparentFaces_ = false;

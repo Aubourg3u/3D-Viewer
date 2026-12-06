@@ -31,6 +31,9 @@ private:
     void drawStatusBar();
     void openModelFile();
     void convertMesh();
+    void chooseModelFolder();
+    void loadPreferences();
+    void savePreferences(const std::filesystem::path& modelDirectory) const;
     void applyRegionOverrides();
     void updateMouseWorldPosition(
         const glm::mat4& view,
@@ -61,7 +64,8 @@ private:
     bool showRegionExplorer_ = true;
     bool showViewer_ = true;
     bool showCreaseEdges_ = true;
-    bool showObjectOutline_ = true;
+    bool showObjectOutline_ = false;
+    bool showAllCellEdges_ = true;
     bool hasLoadedModel_ = false;
     bool hasSelectedRegion_ = false;
     bool hasNorthAxis_ = false;
@@ -69,6 +73,7 @@ private:
     bool statusIsError_ = false;
     std::filesystem::path pendingSourcePath_;
     std::filesystem::path pendingOutputPath_;
+    std::filesystem::path defaultModelDirectory_;
     bool openOverwritePrompt_ = false;
     bool overwritePromptOpen_ = false;
 };

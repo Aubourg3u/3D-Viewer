@@ -2,10 +2,29 @@
 
 #include <algorithm>
 #include <cmath>
-#include <map>
+#include <functional>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace viewer::rendering {
+
+namespace {
+
+struct EdgeHash {
+    std::size_t operator()(const std::pair<std::uint64_t, std::uint64_t>& edge) const noexcept {
+        const std::size_t first = std::hash<std::uint64_t>{}(edge.first);
+        const std::size_t second = std::hash<std::uint64_t>{}(edge.second);
+        return first ^ (second + 0x9e3779b9U + (first << 6) + (first >> 2));
+    }
+};
+
+struct EdgeAdjacency {
+    glm::dvec3 firstNormal{0.0};
+    std::size_t faceCount = 0;
+    bool isCrease = false;
+};
+
+}
 
 std::vector<std::pair<std::uint64_t, std::uint64_t>> findCreaseEdges(
     const std::vector<glm::dvec3>& positions,
@@ -17,7 +36,8 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> findCreaseEdges(
     }
 
     using Edge = std::pair<std::uint64_t, std::uint64_t>;
-    std::map<Edge, std::vector<glm::dvec3>> adjacentNormals;
+    std::unordered_map<Edge, EdgeAdjacency, EdgeHash> adjacentNormals;
+    const double creaseCosine = std::cos(glm::radians(creaseAngleDegrees));
     for (const std::vector<std::uint64_t>& face : faces) {
         if (face.size() < 3) {
             continue;
@@ -48,24 +68,20 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> findCreaseEdges(
             if (first == second) {
                 continue;
             }
-            adjacentNormals[{std::min(first, second), std::max(first, second)}].push_back(faceNormal);
+            EdgeAdjacency& adjacency =
+                adjacentNormals[{std::min(first, second), std::max(first, second)}];
+            if (adjacency.faceCount == 0) {
+                adjacency.firstNormal = faceNormal;
+            } else if (glm::dot(adjacency.firstNormal, faceNormal) < creaseCosine) {
+                adjacency.isCrease = true;
+            }
+            ++adjacency.faceCount;
         }
     }
 
-    const double creaseCosine = std::cos(glm::radians(creaseAngleDegrees));
     std::vector<Edge> creaseEdges;
     for (const auto& entry : adjacentNormals) {
-        const std::vector<glm::dvec3>& normals = entry.second;
-        bool isCrease = normals.size() == 1;
-        for (std::size_t first = 0; first < normals.size() && !isCrease; ++first) {
-            for (std::size_t second = first + 1; second < normals.size(); ++second) {
-                if (glm::dot(normals[first], normals[second]) < creaseCosine) {
-                    isCrease = true;
-                    break;
-                }
-            }
-        }
-        if (isCrease) {
+        if (entry.second.faceCount == 1 || entry.second.isCrease) {
             creaseEdges.push_back(entry.first);
         }
     }

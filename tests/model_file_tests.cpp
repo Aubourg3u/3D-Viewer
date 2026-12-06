@@ -33,6 +33,19 @@ GeologicalModel sampleModel() {
         {1.0, 1.0, 1.0},
         {0.0, 1.0, 1.0}
     };
+    mesh.pointDataArrays = {
+        {"elevation", 1, {
+            0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0
+        }},
+        {"classification", 1, {
+            std::int64_t(1), std::int64_t(1), std::int64_t(2), std::int64_t(2),
+            std::int64_t(3), std::int64_t(3), std::int64_t(4), std::int64_t(4)
+        }},
+        {"offset", 2, {
+            0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0,
+            4.0, 5.0, 5.0, 6.0, 6.0, 7.0, 7.0, 8.0
+        }}
+    };
     mesh.cells = {
         {CellType::Triangle, {0, 1, 2}},
         {CellType::Quadrilateral, {0, 1, 2, 3}},
@@ -108,6 +121,16 @@ void testRoundTrip(const std::filesystem::path& path) {
     require(actual.meshes.size() == 2, "Mesh count did not survive round-trip.");
     require(actual.meshes[0].vertices.size() == 8, "Vertex count did not survive round-trip.");
     require(actual.meshes[0].cells.size() == 6, "Cell count did not survive round-trip.");
+    require(actual.meshes[0].pointDataArrays.size() == 3,
+        "Point data array count did not survive round-trip.");
+    require(actual.meshes[0].pointDataArrays[0].name == "elevation" &&
+            actual.meshes[0].pointDataArrays[0].values == expected.meshes[0].pointDataArrays[0].values,
+        "Real point data values did not survive round-trip.");
+    require(actual.meshes[0].pointDataArrays[1].values == expected.meshes[0].pointDataArrays[1].values,
+        "Integer point data values did not survive round-trip.");
+    require(actual.meshes[0].pointDataArrays[2].componentCount == 2 &&
+            actual.meshes[0].pointDataArrays[2].values == expected.meshes[0].pointDataArrays[2].values,
+        "Multi-component point data values did not survive round-trip.");
     for (std::size_t i = 0; i < expected.meshes[0].cells.size(); ++i) {
         require(actual.meshes[0].cells[i].type == expected.meshes[0].cells[i].type,
             "Cell type did not survive round-trip.");
@@ -130,6 +153,29 @@ void testRoundTrip(const std::filesystem::path& path) {
     const GeologicalModel overwritten = ModelFile::load(path);
     require(overwritten.name == replacement.name, "Existing VGEO model was not replaced.");
     require(overwritten.meshes.size() == 1, "Old meshes remained after replacing a VGEO model.");
+}
+
+void testReadVersionOneFile(const std::filesystem::path& path) {
+    GeologicalModel legacyModel = sampleModel();
+    legacyModel.meshes[0].pointDataArrays.clear();
+    ModelFile::save(path, legacyModel);
+
+    sqlite3* database = nullptr;
+    require(sqlite3_open(path.u8string().c_str(), &database) == SQLITE_OK,
+        "Unable to open model database for schema compatibility test.");
+    const int result = sqlite3_exec(
+        database,
+        "DROP TABLE point_data_arrays; PRAGMA user_version = 1",
+        nullptr,
+        nullptr,
+        nullptr
+    );
+    sqlite3_close(database);
+    require(result == SQLITE_OK, "Unable to create a schema version 1 test file.");
+
+    const GeologicalModel loaded = ModelFile::load(path);
+    require(loaded.meshes.front().pointDataArrays.empty(),
+        "Schema version 1 model data was not read compatibly.");
 }
 
 void testInvalidConnectivity() {
@@ -201,6 +247,7 @@ int main() {
     try {
         TemporaryFile temporaryFile;
         testRoundTrip(temporaryFile.path());
+        testReadVersionOneFile(temporaryFile.path());
         testInvalidConnectivity();
         testRejectInvalidModelData();
         testUnsupportedVersion(temporaryFile.path());

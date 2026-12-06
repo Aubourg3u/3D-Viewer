@@ -109,6 +109,11 @@ bool isUnsignedIntegerType(const std::string& type) {
         normalized == "vtktypeuint64";
 }
 
+bool isFloatingPointType(const std::string& type) {
+    const std::string normalized = lower(type);
+    return normalized == "float" || normalized == "double";
+}
+
 CellType vtkCellType(int type) {
     switch (type) {
     case 5:
@@ -134,6 +139,12 @@ struct ScalarField {
     std::vector<std::int64_t> values;
 };
 
+enum class DataAssociation {
+    None,
+    Cell,
+    Point
+};
+
 class VtkAsciiParser {
 public:
     VtkAsciiParser(const std::filesystem::path& path, std::istream& stream, std::string title)
@@ -142,19 +153,26 @@ public:
     GeologicalModel parse() {
         reader_.expect("DATASET");
         const std::string datasetType = reader_.require("dataset type");
-        if (datasetType != "UNSTRUCTURED_GRID") {
+        const bool isUnstructuredGrid = datasetType == "UNSTRUCTURED_GRID";
+        const bool isPolyData = datasetType == "POLYDATA";
+        if (!isUnstructuredGrid && !isPolyData) {
             throw std::runtime_error("Unsupported legacy VTK dataset '" + datasetType +
-                "'; only UNSTRUCTURED_GRID is currently supported.");
+                "'; only UNSTRUCTURED_GRID and polygonal POLYDATA are currently supported.");
         }
 
         bool havePoints = false;
         bool haveCells = false;
         bool haveCellTypes = false;
+        bool havePolygons = false;
         bool haveCellData = false;
+        bool havePointData = false;
         std::uint64_t cellDataCount = 0;
+        std::uint64_t pointDataCount = 0;
+        DataAssociation dataAssociation = DataAssociation::None;
         Mesh mesh;
         mesh.name = path_.stem().u8string();
         std::vector<ScalarField> fields;
+        std::vector<std::vector<std::uint64_t>> sourceCellOutputIndices;
 
         std::string section;
         while (reader_.next(section)) {
@@ -165,41 +183,156 @@ public:
                 readPoints(mesh);
                 havePoints = true;
             } else if (section == "CELLS") {
+                if (!isUnstructuredGrid) {
+                    throw std::runtime_error("VTK CELLS sections are only valid for UNSTRUCTURED_GRID.");
+                }
                 if (haveCells) {
                     throw std::runtime_error("VTK file contains more than one CELLS section.");
                 }
-                readCells(mesh);
+                readCells(mesh, sourceCellOutputIndices);
                 haveCells = true;
             } else if (section == "CELL_TYPES") {
-                if (!haveCells || haveCellTypes) {
+                if (!isUnstructuredGrid || !haveCells || haveCellTypes) {
                     throw std::runtime_error("VTK CELL_TYPES section is misplaced or duplicated.");
                 }
                 readCellTypes(mesh);
                 haveCellTypes = true;
+            } else if (section == "POLYGONS") {
+                if (!isPolyData || !havePoints || havePolygons) {
+                    throw std::runtime_error("VTK POLYGONS section is misplaced or duplicated.");
+                }
+                readPolygons(mesh, sourceCellOutputIndices);
+                havePolygons = true;
+            } else if (section == "VERTICES" || section == "LINES" || section == "TRIANGLE_STRIPS") {
+                if (!isPolyData) {
+                    throw std::runtime_error("VTK " + section + " section is only valid for POLYDATA.");
+                }
+                const std::uint64_t count = reader_.unsignedInteger("POLYDATA cell count");
+                const std::uint64_t connectivitySize =
+                    reader_.unsignedInteger("POLYDATA connectivity size");
+                if (count != 0 || connectivitySize != 0) {
+                    throw std::runtime_error(
+                        "VTK POLYDATA currently supports polygon faces only; " + section +
+                        " must be empty.");
+                }
             } else if (section == "CELL_DATA") {
-                if (!haveCellTypes || haveCellData) {
+                if (!havePoints ||
+                    (isUnstructuredGrid && !haveCellTypes) ||
+                    (isPolyData && !havePolygons) ||
+                    haveCellData) {
                     throw std::runtime_error("VTK CELL_DATA section is misplaced or duplicated.");
                 }
                 cellDataCount = reader_.unsignedInteger("cell data count");
-                if (cellDataCount != mesh.cells.size()) {
+                if (cellDataCount != sourceCellOutputIndices.size()) {
                     throw std::runtime_error("VTK CELL_DATA count does not match the number of cells.");
                 }
                 haveCellData = true;
-            } else if (section == "SCALARS") {
-                if (!haveCellData) {
-                    throw std::runtime_error("VTK SCALARS data is only supported inside CELL_DATA.");
-                }
-                fields.push_back(readIntegerScalar(cellDataCount));
+                dataAssociation = DataAssociation::Cell;
             } else if (section == "POINT_DATA") {
-                throw std::runtime_error("VTK POINT_DATA arrays are not supported by this importer yet.");
+                if (!havePoints || havePointData) {
+                    throw std::runtime_error("VTK POINT_DATA section is misplaced or duplicated.");
+                }
+                pointDataCount = reader_.unsignedInteger("point data count");
+                if (pointDataCount != mesh.vertices.size()) {
+                    throw std::runtime_error("VTK POINT_DATA count does not match the number of points.");
+                }
+                havePointData = true;
+                dataAssociation = DataAssociation::Point;
+            } else if (section == "SCALARS") {
+                if (dataAssociation == DataAssociation::Cell && haveCellData) {
+                    fields.push_back(readIntegerScalar(cellDataCount, sourceCellOutputIndices));
+                } else if (dataAssociation == DataAssociation::Point && havePointData) {
+                    mesh.pointDataArrays.push_back(readPointScalar(pointDataCount));
+                } else {
+                    throw std::runtime_error("VTK SCALARS data must be inside POINT_DATA or CELL_DATA.");
+                }
+            } else if (section == "VECTORS" || section == "NORMALS" || section == "TENSORS") {
+                if (dataAssociation != DataAssociation::Point || !havePointData) {
+                    throw std::runtime_error("VTK " + section + " arrays are only supported inside POINT_DATA.");
+                }
+                const std::string name = reader_.require("point array name");
+                const std::string dataType = reader_.require("point array data type");
+                const bool isTensor = section == "TENSORS";
+                mesh.pointDataArrays.push_back(readPointArray(
+                    name,
+                    dataType,
+                    isTensor ? 9 : 3,
+                    pointDataCount,
+                    isTensor
+                        ? PointDataKind::Tensor
+                        : (section == "NORMALS" ? PointDataKind::Normal : PointDataKind::Vector)
+                ));
+            } else if (section == "TEXTURE_COORDINATES") {
+                if (dataAssociation != DataAssociation::Point || !havePointData) {
+                    throw std::runtime_error("VTK TEXTURE_COORDINATES are only supported inside POINT_DATA.");
+                }
+                const std::string name = reader_.require("texture coordinate array name");
+                const std::uint64_t components = reader_.unsignedInteger("texture coordinate component count");
+                const std::string dataType = reader_.require("texture coordinate data type");
+                if (components == 0 || components > 3) {
+                    throw std::runtime_error("VTK texture coordinate arrays must have one to three components.");
+                }
+                mesh.pointDataArrays.push_back(readPointArray(
+                    name,
+                    dataType,
+                    components,
+                    pointDataCount,
+                    PointDataKind::TextureCoordinate
+                ));
+            } else if (section == "COLOR_SCALARS") {
+                if (dataAssociation != DataAssociation::Point || !havePointData) {
+                    throw std::runtime_error("VTK COLOR_SCALARS are only supported inside POINT_DATA.");
+                }
+                const std::string name = reader_.require("color scalar array name");
+                const std::uint64_t components = reader_.unsignedInteger("color scalar component count");
+                if (components == 0 || components > 4) {
+                    throw std::runtime_error("VTK color scalar arrays must have one to four components.");
+                }
+                mesh.pointDataArrays.push_back(readPointArray(
+                    name,
+                    "float",
+                    components,
+                    pointDataCount,
+                    PointDataKind::Color
+                ));
+            } else if (section == "GLOBAL_IDS") {
+                if (dataAssociation != DataAssociation::Point || !havePointData) {
+                    throw std::runtime_error("VTK GLOBAL_IDS are only supported inside POINT_DATA.");
+                }
+                const std::string name = reader_.require("global id array name");
+                const std::string dataType = reader_.require("global id data type");
+                mesh.pointDataArrays.push_back(readPointArray(
+                    name,
+                    dataType,
+                    1,
+                    pointDataCount,
+                    PointDataKind::GlobalIds
+                ));
+            } else if (section == "FIELD") {
+                if (dataAssociation != DataAssociation::Point || !havePointData) {
+                    throw std::runtime_error("VTK FIELD arrays are only supported inside POINT_DATA.");
+                }
+                readPointFieldArrays(pointDataCount, mesh);
             } else {
+                if (dataAssociation == DataAssociation::Point) {
+                    throw std::runtime_error(
+                        "Unsupported VTK POINT_DATA array '" + section +
+                        "'; this numeric attribute type is not supported."
+                    );
+                }
                 throw std::runtime_error("Unsupported VTK section '" + section +
-                    "'. This importer currently accepts geometry and integer CELL_DATA SCALARS only.");
+                    "'. This importer currently accepts geometry and scalar data only.");
             }
         }
 
-        if (!havePoints || !haveCells || !haveCellTypes) {
-            throw std::runtime_error("VTK UNSTRUCTURED_GRID must contain POINTS, CELLS, and CELL_TYPES.");
+        if (!havePoints ||
+            (isUnstructuredGrid && (!haveCells || !haveCellTypes)) ||
+            (isPolyData && !havePolygons)) {
+            throw std::runtime_error(
+                isUnstructuredGrid
+                    ? "VTK UNSTRUCTURED_GRID must contain POINTS, CELLS, and CELL_TYPES."
+                    : "VTK POLYDATA must contain POINTS and POLYGONS."
+            );
         }
 
         addRegions(mesh, fields);
@@ -208,7 +341,7 @@ public:
         model.properties.emplace("source_format", std::string("legacy_vtk_ascii"));
         model.properties.emplace("source_file_name", path_.filename().u8string());
         model.properties.emplace("source_title", title_);
-        mesh.properties.emplace("source_dataset", std::string("UNSTRUCTURED_GRID"));
+        mesh.properties.emplace("source_dataset", datasetType);
         model.meshes.push_back(std::move(mesh));
         validateModel(model);
         return model;
@@ -231,7 +364,9 @@ private:
         }
     }
 
-    void readCells(Mesh& mesh) {
+    void readCells(
+        Mesh& mesh,
+        std::vector<std::vector<std::uint64_t>>& sourceCellOutputIndices) {
         const std::uint64_t count = reader_.unsignedInteger("cell count");
         const std::uint64_t declaredConnectivitySize = reader_.unsignedInteger("CELLS connectivity size");
         std::uint64_t actualConnectivitySize = 0;
@@ -248,10 +383,68 @@ private:
                 cell.vertexIndices.push_back(reader_.unsignedInteger("cell vertex index"));
             }
             mesh.cells.push_back(std::move(cell));
+            sourceCellOutputIndices.push_back({
+                static_cast<std::uint64_t>(mesh.cells.size() - 1)
+            });
         }
 
         if (actualConnectivitySize != declaredConnectivitySize) {
             throw std::runtime_error("VTK CELLS connectivity size does not match its header.");
+        }
+    }
+
+    void readPolygons(
+        Mesh& mesh,
+        std::vector<std::vector<std::uint64_t>>& sourceCellOutputIndices) {
+        const std::uint64_t count = reader_.unsignedInteger("polygon count");
+        const std::uint64_t declaredConnectivitySize =
+            reader_.unsignedInteger("POLYGONS connectivity size");
+        std::uint64_t actualConnectivitySize = 0;
+
+        for (std::uint64_t polygonIndex = 0; polygonIndex < count; ++polygonIndex) {
+            const std::uint64_t vertexCount = reader_.unsignedInteger("polygon vertex count");
+            if (vertexCount < 3 ||
+                vertexCount >= std::numeric_limits<std::uint64_t>::max() - actualConnectivitySize) {
+                throw std::runtime_error("VTK polygon connectivity is invalid.");
+            }
+            actualConnectivitySize += vertexCount + 1;
+
+            std::vector<std::uint64_t> polygon;
+            polygon.reserve(static_cast<std::size_t>(vertexCount));
+            for (std::uint64_t vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+                const std::uint64_t index = reader_.unsignedInteger("polygon vertex index");
+                if (index >= mesh.vertices.size()) {
+                    throw std::runtime_error("VTK polygon references a point outside the POINTS array.");
+                }
+                polygon.push_back(index);
+            }
+
+            std::vector<std::uint64_t> outputCellIndices;
+            if (vertexCount == 3 || vertexCount == 4) {
+                Cell cell;
+                cell.type = vertexCount == 3 ? CellType::Triangle : CellType::Quadrilateral;
+                cell.vertexIndices = std::move(polygon);
+                mesh.cells.push_back(std::move(cell));
+                outputCellIndices.push_back(static_cast<std::uint64_t>(mesh.cells.size() - 1));
+            } else {
+                outputCellIndices.reserve(static_cast<std::size_t>(vertexCount - 2));
+                for (std::size_t vertexIndex = 1; vertexIndex + 1 < polygon.size(); ++vertexIndex) {
+                    Cell triangle;
+                    triangle.type = CellType::Triangle;
+                    triangle.vertexIndices = {
+                        polygon[0],
+                        polygon[vertexIndex],
+                        polygon[vertexIndex + 1]
+                    };
+                    mesh.cells.push_back(std::move(triangle));
+                    outputCellIndices.push_back(static_cast<std::uint64_t>(mesh.cells.size() - 1));
+                }
+            }
+            sourceCellOutputIndices.push_back(std::move(outputCellIndices));
+        }
+
+        if (actualConnectivitySize != declaredConnectivitySize) {
+            throw std::runtime_error("VTK POLYGONS connectivity size does not match its header.");
         }
     }
 
@@ -270,7 +463,9 @@ private:
         }
     }
 
-    ScalarField readIntegerScalar(std::uint64_t count) {
+    ScalarField readIntegerScalar(
+        std::uint64_t count,
+        const std::vector<std::vector<std::uint64_t>>& sourceCellOutputIndices) {
         ScalarField field;
         field.name = reader_.require("SCALARS name");
         const std::string dataType = reader_.require("SCALARS data type");
@@ -298,18 +493,119 @@ private:
         reader_.require("lookup table name");
 
         for (std::uint64_t index = 0; index < count; ++index) {
+            std::int64_t value = 0;
             if (isUnsignedIntegerType(dataType)) {
-                const std::uint64_t value = reader_.unsignedInteger("scalar value");
-                if (value > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+                const std::uint64_t unsignedValue = reader_.unsignedInteger("scalar value");
+                if (unsignedValue > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
                     throw std::runtime_error("VTK scalar field '" + field.name +
                         "' contains a value outside the supported signed 64-bit range.");
                 }
-                field.values.push_back(static_cast<std::int64_t>(value));
+                value = static_cast<std::int64_t>(unsignedValue);
             } else {
-                field.values.push_back(reader_.signedInteger("scalar value"));
+                value = reader_.signedInteger("scalar value");
+            }
+            for (const std::uint64_t outputCellIndex :
+                sourceCellOutputIndices[static_cast<std::size_t>(index)]) {
+                field.values.push_back(value);
             }
         }
         return field;
+    }
+
+    PointDataArray readPointScalar(std::uint64_t pointCount) {
+        const std::string name = reader_.require("POINT_DATA SCALARS name");
+        const std::string dataType = reader_.require("POINT_DATA SCALARS data type");
+        const std::string componentsOrLookup =
+            reader_.require("POINT_DATA SCALARS component count or LOOKUP_TABLE");
+        std::uint64_t componentCount = 1;
+        if (componentsOrLookup != "LOOKUP_TABLE") {
+            const auto result = std::from_chars(
+                componentsOrLookup.data(),
+                componentsOrLookup.data() + componentsOrLookup.size(),
+                componentCount
+            );
+            if (result.ec != std::errc() ||
+                result.ptr != componentsOrLookup.data() + componentsOrLookup.size() ||
+                componentCount == 0) {
+                throw std::runtime_error(
+                    "VTK point scalar '" + name + "' has an invalid component count.");
+            }
+            reader_.expect("LOOKUP_TABLE");
+        }
+        reader_.require("lookup table name");
+
+        return readPointArray(
+            name,
+            dataType,
+            componentCount,
+            pointCount,
+            PointDataKind::Scalar
+        );
+    }
+
+    PointDataArray readPointArray(
+        std::string name,
+        const std::string& dataType,
+        std::uint64_t componentCount,
+        std::uint64_t tupleCount,
+        PointDataKind kind) {
+        const bool integerValues = isSignedIntegerType(dataType) || isUnsignedIntegerType(dataType);
+        if (!integerValues && !isFloatingPointType(dataType)) {
+            throw std::runtime_error("VTK point array '" + name + "' has an unsupported data type.");
+        }
+        if (componentCount > std::numeric_limits<std::size_t>::max() ||
+            (tupleCount != 0 &&
+                componentCount > std::numeric_limits<std::uint64_t>::max() / tupleCount)) {
+            throw std::runtime_error("VTK point array '" + name + "' is too large to import.");
+        }
+        const std::uint64_t valueCount = tupleCount * componentCount;
+        if (valueCount > std::numeric_limits<std::size_t>::max()) {
+            throw std::runtime_error("VTK point array '" + name + "' is too large to import.");
+        }
+
+        PointDataArray array;
+        array.name = std::move(name);
+        array.componentCount = static_cast<std::size_t>(componentCount);
+        array.kind = kind;
+        array.values.reserve(static_cast<std::size_t>(valueCount));
+
+        for (std::uint64_t valueIndex = 0; valueIndex < valueCount; ++valueIndex) {
+            if (isUnsignedIntegerType(dataType)) {
+                const std::uint64_t value = reader_.unsignedInteger("point scalar value");
+                if (value > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+                    throw std::runtime_error("VTK point array '" + array.name +
+                        "' contains a value outside the supported signed 64-bit range.");
+                }
+                array.values.emplace_back(static_cast<std::int64_t>(value));
+            } else if (isSignedIntegerType(dataType)) {
+                array.values.emplace_back(reader_.signedInteger("point scalar value"));
+            } else {
+                array.values.emplace_back(reader_.real("point scalar value"));
+            }
+        }
+        return array;
+    }
+
+    void readPointFieldArrays(std::uint64_t pointCount, Mesh& mesh) {
+        reader_.require("FIELD name");
+        const std::uint64_t arrayCount = reader_.unsignedInteger("FIELD array count");
+        for (std::uint64_t arrayIndex = 0; arrayIndex < arrayCount; ++arrayIndex) {
+            const std::string name = reader_.require("FIELD array name");
+            const std::uint64_t componentCount = reader_.unsignedInteger("FIELD component count");
+            const std::uint64_t tupleCount = reader_.unsignedInteger("FIELD tuple count");
+            const std::string dataType = reader_.require("FIELD data type");
+            if (tupleCount != pointCount) {
+                throw std::runtime_error(
+                    "VTK point FIELD array '" + name + "' does not have one tuple per point.");
+            }
+            mesh.pointDataArrays.push_back(readPointArray(
+                name,
+                dataType,
+                componentCount,
+                tupleCount,
+                PointDataKind::Field
+            ));
+        }
     }
 
     void addRegions(Mesh& mesh, const std::vector<ScalarField>& fields) const {

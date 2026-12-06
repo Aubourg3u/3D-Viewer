@@ -69,6 +69,7 @@ add_library(viewer_core
     src/geology/obj_importer.cpp
     src/geology/vtk_importer.cpp
     src/renderer.cpp
+    src/rendering/cell_edges.cpp
     src/rendering/crease_edges.cpp
     src/rendering/mesh_normals.cpp
     src/rendering/region_palette.cpp
@@ -95,6 +96,10 @@ if(BUILD_TESTING)
     add_executable(viewer_crease_edges_tests tests/crease_edges_tests.cpp)
     target_link_libraries(viewer_crease_edges_tests PRIVATE viewer_core)
     add_test(NAME viewer_crease_edges_tests COMMAND viewer_crease_edges_tests)
+
+    add_executable(viewer_cell_edges_tests tests/cell_edges_tests.cpp)
+    target_link_libraries(viewer_cell_edges_tests PRIVATE viewer_core)
+    add_test(NAME viewer_cell_edges_tests COMMAND viewer_cell_edges_tests)
 
     add_executable(viewer_region_palette_tests tests/region_palette_tests.cpp)
     target_link_libraries(viewer_region_palette_tests PRIVATE viewer_core)

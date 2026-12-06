@@ -1,6 +1,7 @@
 #include "viewer/renderer.hpp"
 
 #include "viewer/geology/model.hpp"
+#include "viewer/rendering/cell_edges.hpp"
 #include "viewer/rendering/crease_edges.hpp"
 #include "viewer/rendering/mesh_normals.hpp"
 #include "viewer/rendering/region_palette.hpp"
@@ -110,6 +111,8 @@ struct Vertex {
     float opacity = 1.0f;
 };
 
+constexpr double creaseAngleDegrees = 55.0;
+
 void configureVertexAttributes() {
     glVertexAttribPointer(
         0,
@@ -169,8 +172,8 @@ void appendCreaseEdgeVertices(
     const std::vector<glm::vec3>& sourceNormals,
     const glm::dvec3& center,
     double boundingRadius) {
-    constexpr float edgeOffset = 0.0015f;
-    const glm::vec3 edgeColor(0.075f, 0.085f, 0.10f);
+    constexpr float edgeOffset = 0.001f;
+    const glm::vec3 edgeColor(0.12f, 0.13f, 0.15f);
     for (const auto& edge : creaseEdges) {
         glm::vec3 offsetNormal =
             sourceNormals[static_cast<std::size_t>(edge.first)] +
@@ -193,6 +196,33 @@ void appendCreaseEdgeVertices(
                 {position.x, position.y, position.z},
                 {edgeColor.r, edgeColor.g, edgeColor.b},
                 {offsetNormal.x, offsetNormal.y, offsetNormal.z}
+            });
+        }
+    }
+}
+
+void appendCellEdgeVertices(
+    std::vector<Vertex>& cellEdgeVertices,
+    const std::vector<std::pair<std::uint64_t, std::uint64_t>>& cellEdges,
+    const std::vector<geology::Vertex>& sourceVertices,
+    const glm::dvec3& center,
+    double boundingRadius) {
+    const glm::vec3 edgeColor(0.20f, 0.23f, 0.27f);
+    constexpr float edgeOpacity = 0.22f;
+    for (const auto& edge : cellEdges) {
+        for (const std::uint64_t sourceIndex : {edge.first, edge.second}) {
+            const geology::Vertex& source = sourceVertices[static_cast<std::size_t>(sourceIndex)];
+            const glm::dvec3 normalized = boundingRadius > 0.0
+                ? (glm::dvec3(source.x, source.y, source.z) * 0.5 - center * 0.5) /
+                    boundingRadius * 0.9
+                : glm::dvec3(0.0);
+            cellEdgeVertices.push_back({
+                {static_cast<float>(normalized.x),
+                 static_cast<float>(normalized.y),
+                 static_cast<float>(normalized.z)},
+                {edgeColor.r, edgeColor.g, edgeColor.b},
+                {0.0f, 0.0f, 1.0f},
+                edgeOpacity
             });
         }
     }
@@ -485,6 +515,14 @@ void Renderer::initialize() {
     configureVertexAttributes();
     glBindVertexArray(0);
     edgeVertexCount_ = 24;
+
+    glGenVertexArrays(1, &cellEdgeVertexArray_);
+    glBindVertexArray(cellEdgeVertexArray_);
+    glGenBuffers(1, &cellEdgeVertexBuffer_);
+    glBindBuffer(GL_ARRAY_BUFFER, cellEdgeVertexBuffer_);
+    configureVertexAttributes();
+    glBindVertexArray(0);
+
     glGenBuffers(1, &transparentIndexBuffer_);
 
     GLint maxSamples = 0;
@@ -529,6 +567,7 @@ void Renderer::loadModel(
     std::vector<GLuint> opaqueIndices;
     std::vector<GLuint> transparentIndices;
     std::vector<Vertex> edgeVertices;
+    std::vector<Vertex> cellEdgeVertices;
     hasTransparentFaces_ = false;
     transparentTriangles_.clear();
     for (std::size_t meshIndex = 0; meshIndex < model.meshes.size(); ++meshIndex) {
@@ -576,6 +615,18 @@ void Renderer::loadModel(
                 cellVisible[cellIndex] = true;
             }
         }
+        std::vector<bool> visibleCellMask(mesh.cells.size(), false);
+        for (std::size_t cellIndex = 0; cellIndex < mesh.cells.size(); ++cellIndex) {
+            visibleCellMask[cellIndex] =
+                cellVisible[cellIndex] && cellOpacity[cellIndex] > 0.0f;
+        }
+        appendCellEdgeVertices(
+            cellEdgeVertices,
+            rendering::allCellEdges(mesh.cells, visibleCellMask),
+            mesh.vertices,
+            center,
+            boundingRadius
+        );
 
         std::vector<RenderFace> surfaceFaces;
         std::map<std::vector<std::uint64_t>, VolumeFace> volumeFaces;
@@ -642,7 +693,8 @@ void Renderer::loadModel(
         for (const RenderFace& face : boundaryFaces) {
             renderedFaces.push_back(face.vertexIndices);
         }
-        const auto creaseEdges = rendering::findCreaseEdges(meshPositions, renderedFaces, 35.0);
+        const auto creaseEdges =
+            rendering::findCreaseEdges(meshPositions, renderedFaces, creaseAngleDegrees);
         appendCreaseEdgeVertices(
             edgeVertices,
             creaseEdges,
@@ -688,7 +740,9 @@ void Renderer::loadModel(
         vertices.size() > maxBufferSize / sizeof(Vertex) ||
         totalIndexCount > maxBufferSize / sizeof(GLuint) ||
         edgeVertices.size() > static_cast<std::size_t>(std::numeric_limits<GLsizei>::max()) ||
-        edgeVertices.size() > maxBufferSize / sizeof(Vertex)) {
+        edgeVertices.size() > maxBufferSize / sizeof(Vertex) ||
+        cellEdgeVertices.size() > static_cast<std::size_t>(std::numeric_limits<GLsizei>::max()) ||
+        cellEdgeVertices.size() > maxBufferSize / sizeof(Vertex)) {
         throw std::length_error("The model is too large to upload to the renderer.");
     }
 
@@ -740,10 +794,21 @@ void Renderer::loadModel(
         GL_ARRAY_BUFFER,
         static_cast<GLsizeiptr>(edgeVertices.size() * sizeof(Vertex)),
         edgeVertices.empty() ? nullptr : edgeVertices.data(),
-        GL_DYNAMIC_DRAW
+        GL_STATIC_DRAW
     );
     glBindVertexArray(0);
     edgeVertexCount_ = static_cast<GLsizei>(edgeVertices.size());
+
+    glBindVertexArray(cellEdgeVertexArray_);
+    glBindBuffer(GL_ARRAY_BUFFER, cellEdgeVertexBuffer_);
+    glBufferData(
+        GL_ARRAY_BUFFER,
+        static_cast<GLsizeiptr>(cellEdgeVertices.size() * sizeof(Vertex)),
+        cellEdgeVertices.empty() ? nullptr : cellEdgeVertices.data(),
+        GL_STATIC_DRAW
+    );
+    glBindVertexArray(0);
+    cellEdgeVertexCount_ = static_cast<GLsizei>(cellEdgeVertices.size());
 }
 
 void Renderer::render(
@@ -752,7 +817,8 @@ void Renderer::render(
     int height,
     float time,
     bool showCreaseEdges,
-    bool showObjectOutline) {
+    bool showObjectOutline,
+    bool showAllCellEdges) {
     resizeFramebuffer(width, height);
 
     const GLuint renderTarget = sampleCount_ > 1 ? multisampleFramebuffer_ : framebuffer_;
@@ -772,7 +838,7 @@ void Renderer::render(
     const glm::mat4 projection = glm::perspective(
         glm::radians(45.0f),
         static_cast<float>(width) / static_cast<float>(height),
-        0.1f,
+        0.01f,
         100.0f
     );
     const glm::mat4 mvp = projection * view * model;
@@ -910,7 +976,19 @@ void Renderer::render(
         glDepthFunc(GL_LESS);
     }
 
-    if (showCreaseEdges && edgeVertexCount_ > 0) {
+    if (showAllCellEdges && cellEdgeVertexCount_ > 0) {
+        glUniform1i(lightingEnabledLocation_, GL_FALSE);
+        glUniform1i(fogEnabledLocation_, GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
+        glDisable(GL_DEPTH_TEST);
+        glBindVertexArray(cellEdgeVertexArray_);
+        glDrawArrays(GL_LINES, 0, cellEdgeVertexCount_);
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+    } else if (showCreaseEdges && edgeVertexCount_ > 0) {
         glUniform1i(lightingEnabledLocation_, GL_FALSE);
         glDepthFunc(GL_LEQUAL);
         glDepthMask(GL_FALSE);
@@ -1060,6 +1138,14 @@ void Renderer::shutdown() noexcept {
     if (edgeVertexArray_ != 0) {
         glDeleteVertexArrays(1, &edgeVertexArray_);
         edgeVertexArray_ = 0;
+    }
+    if (cellEdgeVertexBuffer_ != 0) {
+        glDeleteBuffers(1, &cellEdgeVertexBuffer_);
+        cellEdgeVertexBuffer_ = 0;
+    }
+    if (cellEdgeVertexArray_ != 0) {
+        glDeleteVertexArrays(1, &cellEdgeVertexArray_);
+        cellEdgeVertexArray_ = 0;
     }
     if (transparentIndexBuffer_ != 0) {
         glDeleteBuffers(1, &transparentIndexBuffer_);
